@@ -1,3 +1,6 @@
+mod traffic;
+pub use traffic::{QosMode, Storm};
+
 use super::Query;
 use crate::{DecodeError, ReadReply, Record};
 use std::fmt;
@@ -23,6 +26,13 @@ pub enum ChangeError {
     SingleMember,
     MissingSources,
     DestinationIsSource,
+    InvalidPriority,
+    InvalidRate,
+    LimiterConflict,
+    IncompleteSnapshot,
+    WrongMode,
+    DifferentSwitch,
+    DuplicatePort,
 }
 
 impl fmt::Display for ChangeError {
@@ -130,12 +140,30 @@ impl Change {
 
     /// Compare a fresh, matched reply. Missing or duplicate targets cannot verify a change.
     pub fn matches(&self, reply: &ReadReply<'_>) -> Result<bool, DecodeError> {
+        if self.read == Query::Priorities
+            && reply
+                .records
+                .iter()
+                .filter(|r| r.kind == Query::Priorities as u16)
+                .count()
+                != self.writes.len()
+        {
+            return Ok(false);
+        }
         for (kind, wanted) in &self.writes {
             let mut found = false;
             for record in reply.records.iter().filter(|r| r.kind == *kind) {
                 record.reading()?;
                 let actual = record.value;
-                if matches!(self.read, Query::Ports | Query::Aggregation) && actual[0] != wanted[0]
+                if matches!(
+                    self.read,
+                    Query::Ports
+                        | Query::Aggregation
+                        | Query::Priorities
+                        | Query::Ingress
+                        | Query::Egress
+                        | Query::StormControl
+                ) && actual[0] != wanted[0]
                 {
                     continue;
                 }
