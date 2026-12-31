@@ -36,8 +36,7 @@ sequence reuse if it arrives late or survives the bounded drain. The time
 budget covers draining, sending and receiving. Dropping a future ends the wait. Nothing retries.
 
 Loopback tests use temporary keys and ports. Hardware compatibility, replies
-from alternate ports, session protection and multipart operations remain
-unverified. A device may require a login before it accepts a read.
+from alternate ports and protected sessions remain unverified. A device may require a login before it accepts a read.
 
 ## Static sessions and verified changes
 
@@ -69,3 +68,23 @@ a failure or cancellation check `pending_change()`. When true, inspect the
 state before starting a fresh session. Further changes on the uncertain
 session are blocked. The library never resends a change or infers expiry
 from silence. Protected login variants require separate support.
+
+## Configuration downloads
+
+The [Go backup request](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/backup.go)
+and [SG1024DE export path](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/client.ts)
+carry an empty `0300` record after the credentials in operation 3. Although
+the request uses the change opcode, the switch returns configuration data.
+Some devices require protected sessions. The static path needs hardware
+verification.
+
+`Session::backup` sends once. Match each operation 4 packet to the same
+sequence and device. As in [the Go receiver](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/transport.go),
+join the `0300` values within each packet in order. The callback receives
+one nonempty fragment per packet. A nonzero field at offset 22 means more
+packets follow. A zero ends this attempt. One deadline covers the transfer.
+
+A final packet cannot prove that earlier packets arrived in order or at all.
+Keep each attempt separate. Discard partial output on error or cancellation.
+Check fragment and file lengths against the device profile and compare
+independent downloads before trusting the data. Keep backup bytes out of logs.

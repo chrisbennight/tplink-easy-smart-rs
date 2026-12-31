@@ -1,8 +1,11 @@
-//! Single-packet ESCP over IPv4 UDP with the static envelope.
+//! ESCP over IPv4 UDP with the static envelope.
 //! Supply the protocol key separately. RC4 provides no integrity or peer
 //! authentication. Use this legacy protocol only on a trusted management LAN.
 
-use crate::{DecodeError, ReadReply, Record, wire};
+use crate::{
+    DecodeError, ReadReply, Record,
+    wire::{self, ReplyKind},
+};
 use std::{
     fmt, io,
     net::{SocketAddr, SocketAddrV4},
@@ -125,7 +128,10 @@ impl<'a> Client<'a> {
     ) -> Result<(), Error> {
         let deadline = deadline(window)?;
         let sequence = self.send(broadcast, None, &[], 0, false, deadline).await?;
-        while let Some(packet) = self.receive(broadcast, None, sequence, 2, deadline).await? {
+        while let Some(packet) = self
+            .receive(broadcast, None, sequence, ReplyKind::Read, deadline)
+            .await?
+        {
             receive(packet);
         }
         Ok(())
@@ -159,9 +165,15 @@ impl<'a> Client<'a> {
                 deadline,
             )
             .await?;
-        self.receive(device.address, Some(device.mac), sequence, 2, deadline)
-            .await?
-            .ok_or(Error::Timeout)
+        self.receive(
+            device.address,
+            Some(device.mac),
+            sequence,
+            ReplyKind::Read,
+            deadline,
+        )
+        .await?
+        .ok_or(Error::Timeout)
     }
 
     async fn send(
@@ -212,7 +224,7 @@ impl<'a> Client<'a> {
         destination: SocketAddrV4,
         mac: Option<[u8; 6]>,
         sequence: u16,
-        operation: u8,
+        kind: ReplyKind,
         deadline: Instant,
     ) -> Result<Option<Packet>, Error> {
         while Instant::now() < deadline {
@@ -235,13 +247,13 @@ impl<'a> Client<'a> {
             }
             let bytes = &mut self.buffer[..length];
             wire::apply_static(self.key, bytes)?;
-            if bytes[..2] != [1, operation]
+            if bytes[..2] != [1, kind.operation()]
                 || bytes[14..16] != sequence.to_be_bytes()
                 || mac.is_some_and(|m| bytes[2..8] != m)
             {
                 continue;
             }
-            match ReadReply::parse_for(bytes, sequence, mac, operation) {
+            match ReadReply::parse_for(bytes, sequence, mac, kind) {
                 Ok(reply) => {
                     let device = Device {
                         address,

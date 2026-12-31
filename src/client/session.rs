@@ -1,4 +1,4 @@
-use super::{Client, Device, Error, Packet, deadline};
+use super::{Client, Device, Error, Packet, ReplyKind, deadline};
 use crate::{DecodeError, ReadReply, Record, wire};
 use std::{ffi::CStr, io, sync::Arc, time::Duration};
 use tokio::time::Instant;
@@ -49,7 +49,7 @@ impl<'a> Session<'a> {
         };
         let credentials = session.credentials;
         let seq = session.send(client, &credentials, end).await?;
-        session.ack(client, seq, end).await?;
+        session.next(client, seq, ReplyKind::Ack, end).await?;
         Ok(session)
     }
 
@@ -60,6 +60,52 @@ impl<'a> Session<'a> {
         timeout: Duration,
     ) -> Result<Packet, Error> {
         self.get(client, records, deadline(timeout)?).await
+    }
+
+    /// Request one configuration download. Each callback receives one
+    /// packet’s configuration bytes in arrival order. Keep them confidential.
+    ///
+    /// Success means a final packet arrived. There are no packet numbers,
+    /// so validate the complete file separately before use. Discard partial
+    /// data on error or cancellation. No fragments carry over to a retry.
+    pub async fn backup(
+        &mut self,
+        client: &mut Client<'_>,
+        timeout: Duration,
+        mut receive: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let end = deadline(timeout)?;
+        let [user, password] = self.credentials;
+        let request = [
+            user,
+            password,
+            Record {
+                kind: 0x0300,
+                value: &[],
+            },
+        ];
+        let seq = self.send(client, &request, end).await?;
+        loop {
+            let packet = self.next(client, seq, ReplyKind::Backup, end).await?;
+            let mut fragment = Vec::new();
+            for record in crate::records(&packet.bytes[32..]) {
+                let record = record.map_err(Error::Reply)?;
+                if record.kind == 0x0300 {
+                    fragment.extend_from_slice(record.value);
+                }
+            }
+            if fragment.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "missing configuration bytes",
+                )
+                .into());
+            }
+            receive(&fragment)?;
+            if packet.bytes[22..24] == [0, 0] {
+                return Ok(());
+            }
+        }
     }
 
     /// True after sending a change until verification succeeds, including
@@ -110,7 +156,7 @@ impl<'a> Session<'a> {
         // The send succeeded. Record the uncertainty before the next await.
         self.pending = true;
         let result = async {
-            self.ack(client, seq, end).await?;
+            self.next(client, seq, ReplyKind::Ack, end).await?;
             let packet = self.get(client, readback, end).await?;
             let reply = packet.reply().map_err(Error::Reply)?;
             if !verify(&reply).map_err(Error::Reply)? {
@@ -164,12 +210,18 @@ impl<'a> Session<'a> {
             .await
     }
 
-    async fn ack(&mut self, client: &mut Client<'_>, seq: u16, end: Instant) -> Result<(), Error> {
+    async fn next(
+        &mut self,
+        client: &mut Client<'_>,
+        seq: u16,
+        kind: ReplyKind,
+        end: Instant,
+    ) -> Result<Packet, Error> {
         let packet = client
-            .receive(self.device.address, Some(self.device.mac), seq, 4, end)
+            .receive(self.device.address, Some(self.device.mac), seq, kind, end)
             .await?
             .ok_or(Error::Timeout)?;
         self.token = u16::from_be_bytes([packet.bytes[26], packet.bytes[27]]);
-        Ok(())
+        Ok(packet)
     }
 }

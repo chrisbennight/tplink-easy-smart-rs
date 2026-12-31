@@ -2,7 +2,8 @@
 
 This document describes unpacked read and discovery replies. See the
 [UDP transport](transport.md) for static discovery, sessions, reads and
-verified changes. Protected sessions and multipart assembly remain open.
+verified changes and [backup fragments](transport.md#configuration-downloads).
+Protected sessions remain open.
 A type identifies a setting or table. The operation determines how to interpret its value.
 
 ## Evidence
