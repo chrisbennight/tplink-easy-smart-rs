@@ -23,6 +23,21 @@ before deciding what to do. Never automatically repeat a disruptive action.
 | 0301 | Configuration file bytes | Restore settings, SystemConfigBean. Rediscover and check settings afterwards. |
 | 0600 | Empty | Begin firmware upgrade, SystemUpgradeBean and SwitchBatchUpgradeBean. The subsequent transfer and progress workflow remains open. The library does not start upgrades. |
 
+## Save and reset variants
+
+The utility uses empty SET values for both 0900 and 0500. The
+[TPLinkSwitchLibrary client](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/client.ts)
+uses a single byte 01 for [the same types](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/types.ts).
+Its [project notes](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/README.md)
+report TL-SG1024DE V7.0 firmware 1.0.0 Build 20230616 Rel.34205.
+This establishes two client encodings. It does not establish which versions
+accept either form or whether both actions were exercised on this build.
+
+The offline builders and session actions require an explicit
+`ActionProfile::Utility` or `ActionProfile::SwitchLibrary` selection.
+Check device support beforehand. Never try a destructive action to determine
+which form works or automatically switch profiles after a lost reply.
+
 ## Cable tests
 
 The utility tests one port at a time. The request bytes are the one-based
