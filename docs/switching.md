@@ -61,7 +61,8 @@ These client paths do not establish which firmware supports each setting.
 
 ## Ethernet and multicast changes
 
-The following SET layouts follow the TL-SG108E V6 [community measurements](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs).
+The single-flag IGMP layout comes from the [utility controllers](profiles.md#switching-variants)
+for TL-SG1016DE and TL-SG1024DE 1.0. The other SET layouts follow the TL-SG108E V6 [community measurements](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs).
 The Rust `Change` constructors prepare records for one request. Check the
 device's ports, group limits and management path before writing. Compare a
 fresh reply with `matches` even after a successful acknowledgement. A
@@ -72,7 +73,8 @@ missing or repeated target leaves the change unverified.
 | 1000 | Port, enabled, 0, configured speed, 0, configured flow control, 0. Compare only the selected port's three configured fields. |
 | 1200 | Group and member mask. Remove with mask zero. Verify the mask for this group. |
 | 4100 | Same as read. The destination must be outside both source masks and can lose normal connectivity. Ten zero bytes disable mirroring. |
-| 1100 + 1102 | Send both flags in one SET. Request 1100 and compare both flags. |
+| 1100 | For a snooping-only screen, send just this flag and compare it on readback. |
+| 1100 + 1102 | For a screen with report suppression, send both flags in one SET. Request 1100 and compare both flags. |
 | 4300 | One loop prevention flag, read back separately. |
 
 For example, `1000 0007 08010001000100` enables port 8 with automatic

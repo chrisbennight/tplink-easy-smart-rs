@@ -116,6 +116,11 @@ impl Change {
         Self::single(Query::Mirror, vec![0; 10])
     }
 
+    /// Use only on profiles whose utility sends the snooping flag alone.
+    pub fn snooping(enabled: bool) -> Self {
+        Self::single(Query::Snooping, vec![enabled.into()])
+    }
+
     /// Change IGMP snooping and report suppression in the same request.
     pub fn igmp(snooping: bool, report_suppression: bool) -> Self {
         Self {

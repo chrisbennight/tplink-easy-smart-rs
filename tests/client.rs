@@ -506,6 +506,15 @@ async fn replacement_sends_the_complete_account_bundle_once() {
                 }
             }
         );
+        // Catch duplicate sends, including retries during the lost reply.
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                peer.socket.recv_from(&mut [0; 1])
+            )
+            .await
+            .is_err()
+        );
         if acknowledged {
             assert_eq!(result.unwrap(), Acknowledgement::Accepted);
         } else {
