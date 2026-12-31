@@ -4,11 +4,14 @@ A Rust library and independent protocol reference for TP-Link Easy Smart switche
 under development. [Issue #1](https://github.com/chrisbennight/tplink-easy-smart-rs/issues/1)
 tracks coverage across firmware and utility versions.
 
-The [UDP client](docs/transport.md) supports discovery and single-packet
-reads with a caller-supplied static protocol key. You can also decode
-unpacked replies offline, including Ethernet statistics and power telemetry.
-See the [protocol reference](docs/protocol.md)
-for field layouts and open operations. Run `cargo test --doc` to exercise
+The [UDP client](docs/transport.md) supports discovery, reads, static
+sessions, changes with readback, configuration downloads and
+[maintenance actions](docs/transport.md#maintenance-actions). Supply the
+static protocol key. The [device profiles](docs/profiles.md) describe the
+utility's screen choices. Native device checks are pending.
+
+See the [protocol reference](docs/protocol.md) for offline encoders,
+field layouts and open operations. Run `cargo test --doc` to exercise
 the [reply example](src/lib.rs).
 
 ## Local checks

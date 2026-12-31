@@ -72,7 +72,8 @@ missing or repeated target leaves the change unverified.
 | 1000 | Port, enabled, 0, configured speed, 0, configured flow control, 0. Compare only the selected port's three configured fields. |
 | 1200 | Group and member mask. Remove with mask zero. Verify the mask for this group. |
 | 4100 | Same as read. The destination must be outside both source masks and can lose normal connectivity. Ten zero bytes disable mirroring. |
-| 1100 + 1102 | Send both flags in one SET. Request 1100 and compare both flags. |
+| 1100 | For a snooping-only screen, send just this flag and compare it on readback. |
+| 1100 + 1102 | For a screen with report suppression, send both flags in one SET. Request 1100 and compare both flags. |
 | 4300 | One loop prevention flag, read back separately. |
 
 For example, `1000 0007 08010001000100` enables port 8 with automatic

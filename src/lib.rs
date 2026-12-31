@@ -24,6 +24,7 @@ use std::fmt;
 
 pub mod maintenance;
 pub mod poe;
+pub mod profile;
 pub mod switching;
 pub mod system;
 
