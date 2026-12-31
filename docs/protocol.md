@@ -1,0 +1,108 @@
+# Easy Smart switch protocol reference, draft 0.1
+
+This document describes decoded read records. Network access, session handling,
+message assembly and configuration changes remain open. A type identifies a
+setting or table. The operation determines how to interpret its value.
+
+## Evidence
+
+- **Community.** [escp-go at b1cdc4a](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md)
+  describes framing and settings on TL-SG108E V6 builds 20230218 and 20250710.
+  Its [compatibility notes](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/README.md#compatibility)
+  leave earlier login variants open.
+- **Utility.** Static inspection of [Easy Smart Configuration Utility 1.3.20.0](https://static.tp-link.com/upload/software/2025/202504/20250408/Easy%20Smart%20Configuration%20Utility%20v1.3.20.0.exe.zip)
+  found TL-SG1428PE 3.0 in `SwitchType`. The Java classes
+  `PoeConfigBean`, `PoeConfigController` and `transfer.TLV` give request
+  types, field order and byte order. The [utility guide](https://www.tp-link.com/us/document/13823/)
+  describes user operations. A screen or batch workflow can use several messages.
+- **Firmware.** [TL-SG1428PE 3.0, 1.0.0 Build 20221012 Rel.50168](https://www.tp-link.com/us/support/download/tl-sg1428pe/)
+  contains HTTP and TSDP service names. Its web display function `printSpanStr`
+  supplies the power units and codes below. Web observations confirm separate
+  administrative and delivery states. Native UDP behavior on this build still
+  needs verification.
+
+## Framing
+
+The utility and community client use UDP 29808 at the switch and 29809 at
+the client. The community format uses a 32-byte header followed by records.
+The decoder accepts only the record area of a complete, unpacked read reply,
+including its end marker. Exclude the header and any transport padding.
+
+All multibyte fields use big-endian order. A type-length-value record (TLV)
+has a two-byte type, a two-byte unsigned value length and exactly that many
+value bytes. Preserve repeated types in order, including unknown records.
+A final empty record of type `ffff` ends the payload. A partial header or
+value, missing marker, nonempty marker or data after the marker is a framing
+error. A known type with a different length needs a separate layout.
+
+## Operation inventory
+
+Types are hexadecimal. The sources above describe candidate operations,
+including variants across devices. **Decoded** means a synthetic read fixture
+passes. All native device checks, writes, limits, errors and persistence tests
+are pending. Open entries make no claim about device support.
+
+| Family | Types or workflow | Read status | Change or action to verify |
+|---|---|---|---|
+| System | Discovery, identity, capabilities, sessions | Open | Login, logout, account management |
+| Device | 0002, 0004–0006, 0009, 000a, 000b, 000d, 000e | Open | Name, address, DHCP, management VLAN, LED, save |
+| Ethernet | 1000, 1200, 4100 | Open | Port settings, flow control, aggregation, mirroring |
+| Statistics | 4000 | Decoded | Clear counters separately from polling |
+| Multicast and loops | 1100–1102, 4300 | Open | IGMP snooping, report suppression, loop prevention |
+| VLAN | 2000, 2100–2102, 2200–2203 | Open | MTU, port and 802.1Q modes, membership, tags, PVIDs |
+| Traffic | 3000–3001, 3100–3101, 3200 | Open | QoS, port priority, bandwidth, storm control |
+| Power over Ethernet (PoE) | 3500, 3600 | Decoded | Budget, port enablement, priority, limit |
+| PoE recovery and extend | 3700, 3800, 3900 | Open | Global and per-port recovery, extended range |
+| Maintenance | 0300 backup and utility workflows | Open | Restore, cable tests, restart, reset, single and batch firmware upgrades |
+
+Track model-specific screens such as SG1016DE VLAN and SG108E QoS separately
+until their record formats are compared. Record the model, revision, firmware,
+utility version, direction and observed result for each hardware check.
+
+## Ethernet statistics (4000)
+
+Each 19-byte value starts with one byte each for port, administrative state
+and link speed code. Four unsigned 32-bit packet counts start at offsets
+3, 7, 11 and 15 for transmitted good, transmitted bad, received good and
+received bad packets respectively. On the community profile, state 1 means
+enabled. Link codes 0–6 denote down, automatic, 10 Mbps half and full duplex,
+100 Mbps half and full duplex, and 1 Gbps full duplex, in order.
+
+## PoE budget (3500) and port readings (3600)
+
+The utility requests 3600 and accepts both types in the reply. Independent
+3500 reads remain unverified. A 10-byte budget holds five two-byte values
+in tenths of a watt, in order of limit, minimum, maximum, used and remaining.
+
+| Port value offset | Bytes | Meaning on the firmware profile |
+|---|---|---|
+| 0 | 1 | Port number |
+| 1 | 1 | PoE permission, 0 disabled or 1 enabled |
+| 2 | 1 | Priority, 0 high, 1 middle or 2 low |
+| 3 | 2 | Configured power limit code |
+| 5 | 2 | Delivered power in tenths of a watt |
+| 7 | 2 | Current in milliamps |
+| 9 | 2 | Voltage in tenths of a volt |
+| 11 | 2 | Detected device class code |
+| 13 | 1 | Delivery state |
+
+Both class fields use 40, 70, 154 and 300 for classes 1–4. Code 330 means
+automatic in the limit field and class 0 in the device field. The web UI
+showed no class for 331 on idle ports. Delivery states 0–9 mean off, starting,
+on, overload, short circuit, nonstandard device, high voltage, low voltage,
+hardware fault and overtemperature. Preserve unknown codes. An enabled port
+can be idle.
+
+### Worked example
+
+Synthetic hexadecimal records, one per line, followed by the end marker.
+
+```text
+3500 000a 09c4 000a 09c4 005b 0969
+3600 000e 18 01 02 012c 0025 0045 021c 014a 02
+ffff 0000
+```
+
+The budget is 250 W with 9.1 W used and 240.9 W remaining. Port 24 has low
+priority and a class 4 limit. It delivers 3.7 W at 54.0 V and 69 mA to a
+class 0 device.

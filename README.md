@@ -4,6 +4,11 @@ A Rust library and independent protocol reference for TP-Link Easy Smart switche
 under development. [Issue #1](https://github.com/chrisbennight/tplink-easy-smart-rs/issues/1)
 tracks coverage across firmware and utility versions.
 
+The crate reads Ethernet statistics and power telemetry from decoded reply
+records without network access. See the [protocol reference](docs/protocol.md)
+for field layouts and open operations. Run `cargo test --doc` to exercise
+the [record example](src/lib.rs).
+
 ## Local checks
 
 Install [rustup](https://rustup.rs/). Cargo uses the toolchain selected by
