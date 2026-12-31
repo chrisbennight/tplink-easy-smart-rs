@@ -38,6 +38,15 @@ The offline builders and session actions require an explicit
 Check device support beforehand. Never try a destructive action to determine
 which form works or automatically switch profiles after a lost reply.
 
+The [utility guide](protocol.md#evidence) describes immediate saving on
+Apply. The [automatic save flag](system.md#read-records), a successful
+manual save acknowledgement and a matching readback provide different
+evidence. None alone proves that a setting survives a restart. In an
+isolated lab, record the setting and save mode, restart without requesting
+another save, rediscover by MAC and compare the same setting. Record
+power-loss tests separately. Restore and factory reset both trigger
+automatic restarts and replace the previous configuration.
+
 ## Cable tests
 
 The utility tests one port at a time. The request bytes are the one-based

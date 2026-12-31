@@ -3,7 +3,7 @@
 This profile covers record values before packet assembly. It follows the
 [Easy Smart Configuration Utility 1.3.20.0](https://static.tp-link.com/upload/software/2025/202504/20250408/Easy%20Smart%20Configuration%20Utility%20v1.3.20.0.exe.zip)
 classes `PoeConfigBean`, `poeRecoveryBean`, `poeExtendBean`, their controllers and
-row formatters. The [utility guide](https://www.tp-link.com/us/document/13823/)
+row formatters. The [utility guide](https://static.tp-link.com/upload/manual/2025/202510/20251023/1910013735_Easy%20Smart%20Configuration%20Utility_UG_1022.pdf)
 describes the counters and recovery behavior. The
 [TL-SG1428PE V3.0 firmware](https://www.tp-link.com/us/support/download/tl-sg1428pe/)
 1.0.0 Build 20221012 Rel.50168 web interface corroborates the
@@ -49,6 +49,11 @@ Lowering a power limit or changing priority can interrupt connected devices.
 | 15 | 2 | Reboot count | Omit |
 | 17 | 2 | Total pings | Omit |
 | 19 | 1 | Per-port recovery enable flag | Move to offset 13 |
+
+The utility guide describes three reset rules. A ping reply or powered
+device reboot clears consecutive failures. The reboot count and total
+pings each reset after reaching 9999 or when the switch restarts. Treat
+these as separate counters when calculating changes between samples.
 
 The utility displays 0.0.0.0 as unset. For a supplied address the utility
 rejects first octets 0, 127 or 224–255 and a zero last octet. That last
