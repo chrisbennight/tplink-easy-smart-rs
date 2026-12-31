@@ -1,7 +1,8 @@
 # Easy Smart switch protocol reference, draft 0.2
 
-This document describes unpacked read and discovery replies. Network access,
-session handling, message assembly and configuration changes remain open.
+This document describes unpacked read and discovery replies. See the
+[UDP transport](transport.md) for static discovery and reads. Session handling,
+message assembly and configuration changes remain open.
 A type identifies a setting or table. The operation determines how to interpret its value.
 
 ## Evidence

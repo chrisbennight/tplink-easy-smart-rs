@@ -270,3 +270,6 @@ impl<'a> Record<'a> {
         })
     }
 }
+
+pub mod client;
+mod wire;
