@@ -84,7 +84,7 @@ impl Peer {
 #[tokio::test]
 async fn discovery_delivers_multiple_switches_and_skips_incomplete_replies() {
     let peer = Peer::new().await;
-    let mut client = Client::bind(LOCAL, HOST, &peer.key).await.unwrap();
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
     let mut found = Vec::new();
     let (result, ()) = tokio::join!(
         client.discover(peer.device.address, Duration::from_millis(250), |p| {
@@ -105,15 +105,20 @@ async fn discovery_delivers_multiple_switches_and_skips_incomplete_replies() {
 #[tokio::test]
 async fn cancelled_read_and_foreign_replies_cannot_answer_next_request() {
     let peer = Peer::new().await;
-    let mut client = Client::bind(LOCAL, HOST, &peer.key).await.unwrap();
-    let (_, mut stale) = tokio::select! {
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let (addr, mut stale) = tokio::select! {
         _ = client.read(peer.device, READ, WAIT) => panic!("first request ended early"),
         first = peer.request(false) => first,
     };
     stale[19] = 8;
+    // Simulate an old queued reply whose sequence is about to be reused.
+    let first = u16::from_be_bytes([stale[14], stale[15]]);
+    let mut queued = stale.clone();
+    queued[14..16].copy_from_slice(&((first + 1) % 1000).to_be_bytes());
+    peer.reply(addr, &queued).await;
     let (result, ()) = tokio::join!(client.read(peer.device, READ, WAIT), async {
         let (addr, mut p) = peer.request(false).await;
-        assert_ne!(stale[14..16], p[14..16]);
+        assert_eq!(queued[14..16], p[14..16]);
         peer.reply(addr, &stale).await;
         p[19] = 7;
         p[7] = 3;
@@ -133,7 +138,7 @@ async fn cancelled_read_and_foreign_replies_cannot_answer_next_request() {
 #[tokio::test]
 async fn rejects_invalid_records_and_distinguishes_timeout_from_device_failure() {
     let peer = Peer::new().await;
-    let mut client = Client::bind(LOCAL, HOST, &peer.key).await.unwrap();
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
     for bad in [
         Record {
             kind: 0xffff,
@@ -162,10 +167,9 @@ async fn rejects_invalid_records_and_distinguishes_timeout_from_device_failure()
         result,
         Err(Error::Reply(DecodeError::DeviceError(5)))
     ));
-    assert!(matches!(
-        client
-            .read(peer.device, READ, Duration::from_millis(10))
-            .await,
-        Err(Error::Timeout)
-    ));
+    let (result, _) = tokio::join!(
+        client.read(peer.device, READ, Duration::from_millis(100)),
+        peer.request(false),
+    );
+    assert!(matches!(result, Err(Error::Timeout)));
 }

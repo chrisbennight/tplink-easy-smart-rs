@@ -62,6 +62,7 @@ impl std::error::Error for Error {}
 /// Dropping an operation cancels its wait. There are no retries or background tasks.
 pub struct Client<'a> {
     socket: UdpSocket,
+    drain: std::net::UdpSocket,
     host: [u8; 6],
     key: &'a [u8],
     counter: u16,
@@ -70,11 +71,7 @@ pub struct Client<'a> {
 
 impl<'a> Client<'a> {
     /// Bind the chosen interface address, normally on client port 29809.
-    pub async fn bind(
-        local: SocketAddrV4,
-        host: [u8; 6],
-        static_key: &'a [u8],
-    ) -> io::Result<Self> {
+    pub fn bind(local: SocketAddrV4, host: [u8; 6], static_key: &'a [u8]) -> io::Result<Self> {
         if local.ip().is_unspecified() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -82,11 +79,16 @@ impl<'a> Client<'a> {
             ));
         }
         wire::apply_static(static_key, &mut [])?;
-        let socket = UdpSocket::bind(local).await?;
-        socket.set_broadcast(true)?;
+        // Tokio can report WouldBlock until the reactor signals readiness,
+        // even when a stale packet is queued. Drain the same socket directly.
+        let drain = std::net::UdpSocket::bind(local)?;
+        drain.set_nonblocking(true)?;
+        drain.set_broadcast(true)?;
+        let socket = UdpSocket::from_std(drain.try_clone()?)?;
         let counter = getrandom::u32().map_err(io::Error::other)? % 1000;
         Ok(Self {
             socket,
+            drain,
             host,
             key: static_key,
             counter: counter as u16,
@@ -144,19 +146,14 @@ impl<'a> Client<'a> {
         };
         let mut bytes = wire::request(mac, self.host, sequence, records)?;
         wire::apply_static(self.key, &mut bytes)?;
-        // Nothing already queued can answer this request, even after wraparound.
-        loop {
-            if Instant::now() >= deadline {
-                return Err(Error::Timeout);
+        // Discard queued replies before sequence reuse. Like escp-go, stop
+        // after 64 packets so unrelated traffic cannot starve the send.
+        for _ in 0..64 {
+            match self.drain.recv_from(&mut self.buffer) {
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e.into()),
             }
-            // A nonblocking poll may report WouldBlock until the runtime
-            // delivers readiness. Give the socket one timer tick to catch up.
-            let quiet = deadline.min(Instant::now() + Duration::from_millis(1));
-            let Ok(result) = timeout_at(quiet, self.socket.recv_from(&mut self.buffer)).await
-            else {
-                break;
-            };
-            result?;
         }
         if Instant::now() >= deadline {
             return Err(Error::Timeout);

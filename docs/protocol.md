@@ -67,11 +67,11 @@ are pending. Open entries make no claim about device support.
 |---|---|---|---|
 | System | Discovery, identity, capabilities, sessions | Open | Login, logout, account management |
 | Device | 0002, 0004–0006, 0009, 000a, 000b, 000d, 000e | Open | Name, address, DHCP, management VLAN, LED, save |
-| Ethernet | 1000, 1200, 4100 | Open | Port settings, flow control, aggregation, mirroring |
+| Ethernet | 1000, 1200, 4100 | [Decoded](switching.md) | Port settings, flow control, aggregation, mirroring |
 | Statistics | 4000 | Decoded | Clear counters separately from polling |
-| Multicast and loops | 1100–1102, 4300 | Open | IGMP snooping, report suppression, loop prevention |
-| VLAN | 2000, 2100–2102, 2200–2203 | Open | MTU, port and 802.1Q modes, membership, tags, PVIDs |
-| Traffic | 3000–3001, 3100–3101, 3200 | Open | QoS, port priority, bandwidth, storm control |
+| Multicast and loops | 1100–1102, 4300 | [Decoded](switching.md) | IGMP snooping, report suppression, loop prevention |
+| VLAN | 2000, 2100–2102, 2200–2209 | [Decoded](switching.md) | MTU, port and 802.1Q modes, membership, tags, PVIDs |
+| Traffic | 3000–3001, 3100–3101, 3200 | [Decoded](switching.md) | QoS, port priority, bandwidth, storm control |
 | Power over Ethernet (PoE) | 3500, 3600 | Decoded | Budget, port enablement, priority, limit |
 | PoE recovery and extend | 3700, 3800, 3900 | Open | Global and per-port recovery, extended range |
 | Maintenance | 0300 backup and utility workflows | Open | Restore, cable tests, restart, reset, single and batch firmware upgrades |

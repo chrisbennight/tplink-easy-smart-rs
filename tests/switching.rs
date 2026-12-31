@@ -1,0 +1,195 @@
+use std::net::Ipv4Addr;
+use tplink_easy_smart::switching::{
+    MulticastGroup, Query,
+    Switching::{self, *},
+};
+use tplink_easy_smart::{DecodeError, Reading, Record, records};
+
+fn row(kind: u16, value: &[u8]) -> Switching<'_> {
+    let Reading::Switching(row) = (Record { kind, value }).reading().unwrap() else {
+        panic!("missing switching record")
+    };
+    row
+}
+
+#[test]
+fn port_settings_keep_negotiated_state_and_both_mirror_directions() {
+    assert_eq!(
+        row(0x1000, &[28, 1, 3, 1, 87, 1, 0]),
+        Port {
+            port: 28,
+            admin_state: 1,
+            group: 3,
+            configured_speed: 1,
+            link_speed: 87,
+            configured_flow: 1,
+            active_flow: 0
+        }
+    );
+    assert_eq!(
+        row(0x1200, &[3, 0x80, 0, 0, 1]),
+        Aggregation {
+            group: 3,
+            members: 0x80000001
+        }
+    );
+    assert_eq!(
+        row(0x4100, &[1, 7, 0, 0, 0, 8, 0, 1, 0, 0]),
+        Mirror {
+            enabled: 1,
+            destination: 7,
+            ingress: 8,
+            egress: 65536
+        }
+    );
+    assert_eq!(row(0x4300, &[1]), LoopPrevention(1));
+}
+
+#[test]
+fn learned_groups_can_share_a_record() {
+    let MulticastGroups(g) = row(
+        0x1101,
+        &[
+            239, 0, 1, 2, 1, 2, 0, 0, 0, 3, 224, 0, 0, 7, 0, 1, 1, 0, 0, 0,
+        ],
+    ) else {
+        panic!()
+    };
+    assert!(g.iter().eq([
+        MulticastGroup {
+            address: Ipv4Addr::new(239, 0, 1, 2),
+            vlan: 258,
+            members: 3
+        },
+        MulticastGroup {
+            address: Ipv4Addr::new(224, 0, 0, 7),
+            vlan: 1,
+            members: 1 << 24
+        },
+    ]));
+    let MulticastGroups(g) = row(0x1101, &[]) else {
+        panic!()
+    };
+    assert_eq!(g.iter().len(), 0);
+    assert_eq!(row(0x1100, &[0]), Snooping(0));
+    assert_eq!(row(0x1102, &[2]), ReportSuppression(2));
+}
+
+#[test]
+fn vlan_names_end_at_nul_and_port_numbers_are_one_based() {
+    let request = Query::TaggedVlans.record();
+    assert_eq!(
+        request,
+        Record {
+            kind: 0x2201,
+            value: &[]
+        }
+    );
+    let bytes = [
+        0x22, 1, 0, 14, 1, 44, 0, 0, 0, 5, 0, 0, 0, 4, b'x', 0xff, 0, b'y', 0x22, 2, 0, 3, 1, 1,
+        44, 0xff, 0xff, 0, 0,
+    ];
+    let mut rows = records(&bytes).map(|r| r.unwrap().reading().unwrap());
+    assert_eq!(
+        rows.next(),
+        Some(Reading::Switching(TaggedVlan {
+            vlan: 300,
+            members: 5,
+            tagged: 4,
+            name: b"x\xff"
+        }))
+    );
+    assert_eq!(
+        rows.next(),
+        Some(Reading::Switching(PortVlanId { port: 1, pvid: 300 }))
+    );
+    assert_eq!(rows.next(), None);
+    assert_eq!(row(0x2200, &[1]), TaggedMode(1));
+    assert_eq!(row(0x2203, &[32]), TaggedVlanLimit(32));
+    assert_eq!(row(0x2208, &[1]), TaggedManagement(1));
+    assert_eq!(row(0x2209, &[1, 44]), ManagementVlan(300));
+}
+
+#[test]
+fn port_groups_and_management_masks_have_distinct_types() {
+    assert_eq!(
+        row(0x2000, &[1, 24]),
+        MtuVlan {
+            enabled: 1,
+            uplink: 24
+        }
+    );
+    assert_eq!(row(0x2100, &[1]), PortVlanMode(1));
+    assert_eq!(
+        row(0x2101, &[2, 0, 0, 0, 9]),
+        PortVlan {
+            vlan: 2,
+            members: 9
+        }
+    );
+    assert_eq!(row(0x2102, &[8]), PortVlanLimit(8));
+    assert_eq!(row(0x2204, &[0]), MtuManagement(0));
+    assert_eq!(row(0x2205, &[0, 0, 1, 1]), MtuManagementMask(257));
+    assert_eq!(row(0x2206, &[1]), PortManagement(1));
+    assert_eq!(row(0x2207, &[0, 0x80, 0, 0]), PortManagementMask(1 << 23));
+}
+
+#[test]
+fn rates_include_the_flag_and_all_four_rate_bytes() {
+    assert_eq!(row(0x3000, &[0]), QosMode(0));
+    assert_eq!(
+        row(0x3001, &[1, 3]),
+        Priority {
+            port: 1,
+            priority: 3
+        }
+    );
+    let rate = [12, 7, 0, 1, 0, 64];
+    assert_eq!(
+        row(0x3100, &rate),
+        Ingress {
+            port: 12,
+            flag: 7,
+            kbps: 65600
+        }
+    );
+    assert_eq!(
+        row(0x3101, &rate),
+        Egress {
+            port: 12,
+            flag: 7,
+            kbps: 65600
+        }
+    );
+    assert_eq!(
+        row(0x3200, &[12, 1, 0, 1, 1, 0, 0, 2, 0]),
+        StormControl {
+            port: 12,
+            flag: 1,
+            unknown_unicast: 0,
+            multicast: 1,
+            broadcast: 1,
+            kbps: 512
+        }
+    );
+}
+
+#[test]
+fn malformed_lengths_do_not_create_partial_entries() {
+    for (kind, len) in [
+        (0x4300, 0),
+        (0x1200, 6),
+        (0x1101, 11),
+        (0x2201, 9),
+        (0x3200, 8),
+    ] {
+        assert!(matches!(
+            (Record {
+                kind,
+                value: &[0; 11][..len]
+            })
+            .reading(),
+            Err(DecodeError::UnexpectedLength { .. })
+        ));
+    }
+}

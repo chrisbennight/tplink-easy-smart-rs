@@ -29,9 +29,10 @@ The [Go client](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1
 reports delayed discovery responses mistaken for reads on TL-SG108E V6.
 The [TypeScript client](https://github.com/1-TB/TPLinkSwitchLibrary/tree/c008d8100134a0c8f4446c12b552d6893cd2df2c)
 also tracks sequences on TL-SG1024DE V7 build 20230616. This client uses
-0–999 for reads and 1000–1999 for discovery. It drains queued replies before
-sending and serializes requests on the socket. A packet delayed through an
-entire sequence cycle can still match. The time budget covers draining,
+0–999 for reads and 1000–1999 for discovery. It discards up to 64 queued replies
+before sending so unrelated traffic cannot delay the request indefinitely.
+It serializes requests on the socket. An old reply can still match after
+sequence reuse if it arrives late or survives the bounded drain. The time budget covers draining,
 sending and receiving. Dropping a future ends the wait. Nothing retries.
 
 Loopback tests use temporary keys and ports. Hardware compatibility, replies
