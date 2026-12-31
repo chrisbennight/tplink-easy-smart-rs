@@ -67,7 +67,8 @@ impl<'a> Session<'a> {
     ///
     /// Success means a final packet arrived. There are no packet numbers,
     /// so validate the complete file separately before use. Discard partial
-    /// data on error or cancellation. No fragments carry over to a retry.
+    /// data on error or cancellation. Use a fresh buffer for each attempt.
+    /// After sequence reuse a delayed packet can still match.
     pub async fn backup(
         &mut self,
         client: &mut Client<'_>,

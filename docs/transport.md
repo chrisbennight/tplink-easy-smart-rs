@@ -36,7 +36,8 @@ sequence reuse if it arrives late or survives the bounded drain. The time
 budget covers draining, sending and receiving. Dropping a future ends the wait. Nothing retries.
 
 Loopback tests use temporary keys and ports. Hardware compatibility, replies
-from alternate ports and protected sessions remain unverified. A device may require a login before it accepts a read.
+from alternate ports and protected sessions remain unverified. A device may
+require a login before it accepts a read.
 
 ## Static sessions and verified changes
 
@@ -85,6 +86,7 @@ one nonempty fragment per packet. A nonzero field at offset 22 means more
 packets follow. A zero ends this attempt. One deadline covers the transfer.
 
 A final packet cannot prove that earlier packets arrived in order or at all.
-Keep each attempt separate. Discard partial output on error or cancellation.
+Keep attempts separate. A delayed reply can match after sequence reuse.
+Discard partial output on error or cancellation.
 Check fragment and file lengths against the device profile and compare
 independent downloads before trusting the data. Keep backup bytes out of logs.

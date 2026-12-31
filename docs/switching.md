@@ -80,3 +80,74 @@ negotiation and flow control. The measured profile keeps flow control only
 with auto or 1000 Mbps full duplex. It refuses half duplex on an aggregated
 port. Group 1 takes two to four ports from 1–4 and group 2 from 5–8 on
 that profile. Other devices need separate checks.
+
+## Traffic changes
+
+The [TL-SG108E V6 notes](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs)
+report that priority writes can succeed without effect outside port mode.
+Send 3000 separately to change modes. In mode 0 send one 3001 record
+per port in a single SET. Use the same layouts as reads. Supply the device's
+port count and fresh replies for both mode and priorities. Preserve all
+untouched rows and verify the entire requested table.
+
+Send each 3100, 3101 or 3200 record separately. Use the read layout with
+flag 1 when enabled and 0 when disabled. Rates are multiples of 64 kbps
+up to 1,000,000 on this profile. A zero rate removes the limit. Select
+one or more storm traffic classes only when the rate is nonzero. For
+example, `3200 0009 030100000100000200` limits broadcasts on port 3 to
+512 kbps.
+
+On both measured builds a nonzero ingress limit silently clears storm
+control on the same port and vice versa. Require a fresh, uniquely disabled
+row from the other table before enabling either. Egress is independent.
+The Rust verifier requires matching flags as well as rates. A device
+that reports a reserved flag differently leaves the change unverified.
+Before sending a SET, check that each input reply's switch MAC matches
+the target switch. The offline records contain no address. A disabled
+row from another switch can hide an active limit on this one.
+Coordinate writers externally. A concurrent edit between read and SET
+can still be lost.
+
+## VLAN changes
+
+A mode change can erase other VLAN tables or cut off management. Verify
+the management path and have a recovery plan before sending any of these
+records. Use fresh tables from the target switch. Serialize writers.
+Recheck PVIDs, management access and persistence separately after a change.
+
+The [TL-SG108E V6 measurements](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs)
+report mutually exclusive modes. On build 20250710 enabling 802.1Q
+restored VLAN 1 with all ports untagged and each PVID set to 1.
+Re-enabling port mode discarded the tagged table. The
+[TL-SG1024DE V7 client](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/client.ts)
+sends one 802.1Q VLAN per SET. Keep every port in at least one VLAN.
+The [utility](protocol.md#evidence) builds the optional management
+settings separately. Support varies, including no reply on the SG108E
+profile.
+
+| SET | Encoding and verification |
+|---|---|
+| 2000 | MTU VLAN flag and uplink. Send uplink 1 when disabling. |
+| 2100, 2200 | Port-based or tagged mode respectively. One flag per SET. |
+| 2101 | Group ID and member mask. Zero mask removes a group. Query 2100. Assigned ports leave their old group. Removed ports return to group 1. |
+| 2201 | As read, with NUL after the name. Both masks zero and empty name delete a VLAN. Query 2201. |
+| 2202 | Port and PVID as read. One record per edited port in one SET. Verify each unique port. |
+| 2204–2209 | Send one flag, mask or VLAN ID as read. Query 2000 for MTU, 2100 for port-based or 2208 for tagged management. |
+
+The [utility guide](https://www.tp-link.com/us/document/13823/) (pp. 54, 56–58)
+protects VLAN 1 in both modes. Keep at least one member in port group 1.
+In tagged mode, a port may leave VLAN 1 only if another VLAN covers it.
+The guide describes automatic reassignment to VLAN 1. To avoid relying
+on this across models, explicitly add replacement membership first.
+
+The offline group and tagged edits require an active mode, row limit
+and at least one membership row. The caller must supply the complete
+table. Check its combined port mask against the device inventory. The
+code cannot detect a missing row from an uncounted snapshot.
+It compares the resulting table with
+the expected rows, including all surviving rows on deletion. Port group
+1 receives unassigned ports. Edit groups 2 through the reported maximum.
+Use tagged VLAN IDs 1–4094 and names of up to ten ASCII letters, digits,
+hyphens or underscores. Tag only member ports. For example,
+`2201 000b 012c 00000000 00000000 00` removes VLAN 300. The client must
+first check whether management or a PVID depends on it.

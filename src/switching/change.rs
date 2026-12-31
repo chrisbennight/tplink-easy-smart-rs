@@ -1,3 +1,8 @@
+mod traffic;
+mod vlan;
+pub use traffic::{QosMode, Storm};
+pub use vlan::Management;
+
 use super::Query;
 use crate::{DecodeError, ReadReply, Record};
 use std::fmt;
@@ -23,6 +28,18 @@ pub enum ChangeError {
     SingleMember,
     MissingSources,
     DestinationIsSource,
+    InvalidPriority,
+    InvalidRate,
+    LimiterConflict,
+    IncompleteSnapshot,
+    MalformedRecord(DecodeError),
+    WrongMode,
+    DifferentSwitch,
+    DuplicatePort,
+    InvalidVlan,
+    InvalidName,
+    InvalidMembership,
+    TableFull,
 }
 
 impl fmt::Display for ChangeError {
@@ -38,11 +55,13 @@ impl std::error::Error for ChangeError {}
 pub struct Change {
     read: Query,
     writes: Vec<(u16, Vec<u8>)>,
+    table: Option<vlan::Table>,
 }
 
 impl Change {
     fn single(query: Query, value: Vec<u8>) -> Self {
         Self {
+            table: None,
             read: query,
             writes: vec![(query as u16, value)],
         }
@@ -100,6 +119,7 @@ impl Change {
     /// Change IGMP snooping and report suppression in the same request.
     pub fn igmp(snooping: bool, report_suppression: bool) -> Self {
         Self {
+            table: None,
             read: Query::Snooping,
             writes: vec![
                 (Query::Snooping as u16, vec![snooping.into()]),
@@ -130,12 +150,38 @@ impl Change {
 
     /// Compare a fresh, matched reply. Missing or duplicate targets cannot verify a change.
     pub fn matches(&self, reply: &ReadReply<'_>) -> Result<bool, DecodeError> {
+        if let Some(expected) = &self.table {
+            return match vlan::Table::read(reply, self.read) {
+                Ok(actual) => Ok(&actual == expected),
+                Err(ChangeError::MalformedRecord(error)) => Err(error),
+                Err(_) => Ok(false),
+            };
+        }
+        if self.read == Query::Priorities
+            && reply
+                .records
+                .iter()
+                .filter(|r| r.kind == Query::Priorities as u16)
+                .count()
+                != self.writes.len()
+        {
+            return Ok(false);
+        }
         for (kind, wanted) in &self.writes {
             let mut found = false;
             for record in reply.records.iter().filter(|r| r.kind == *kind) {
                 record.reading()?;
                 let actual = record.value;
-                if matches!(self.read, Query::Ports | Query::Aggregation) && actual[0] != wanted[0]
+                if matches!(
+                    self.read,
+                    Query::Ports
+                        | Query::Aggregation
+                        | Query::PortVlanIds
+                        | Query::Priorities
+                        | Query::Ingress
+                        | Query::Egress
+                        | Query::StormControl
+                ) && actual[0] != wanted[0]
                 {
                     continue;
                 }

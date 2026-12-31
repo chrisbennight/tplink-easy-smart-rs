@@ -2,7 +2,7 @@
 //! Port masks use bit zero for port 1. Unknown numeric codes are preserved.
 
 mod change;
-pub use change::{Change, ChangeError, Speed};
+pub use change::{Change, ChangeError, Management, QosMode, Speed, Storm};
 
 use crate::{DecodeError, Reading, Record};
 use std::net::Ipv4Addr;
