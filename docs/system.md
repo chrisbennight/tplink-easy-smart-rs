@@ -61,3 +61,20 @@ network before verification. DHCP can take time and may return different IPv4
 fields. The comparator expects DHCP enabled and a unicast address, without
 establishing a lease or testing persistence. Treat lost replies or failed
 verification as uncertain and avoid replaying the write.
+
+## Recovering after an address change
+
+If a change loses its acknowledgement or the old endpoint disappears, do
+not send it again. Bind a client to the intended interface on the new
+management network. Use [Client::rediscover](../src/client.rs) with that
+network's broadcast address and the original MAC. It sends one discovery
+and waits for the full window. Repeated replies from one endpoint count
+once. Silence or conflicting endpoints leave the outcome unknown.
+
+Discovery is a hint on a trusted network. Before using credentials,
+confirm the new endpoint independently. For devices requiring a session,
+log in there and use `Session::read`. Otherwise use `Client::read` as in
+the Rust example. Read `desired.selector()` and pass the endpoint IP and
+fresh reply to `desired.matches_at`. Both the original switch MAC and
+the reported IP must match in addition to the intended settings. This
+does not clear a pending change in the old session or prove persistence.
