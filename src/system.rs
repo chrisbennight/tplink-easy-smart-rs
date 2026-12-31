@@ -332,6 +332,8 @@ impl Change {
             return Ok(false);
         }
         let dhcp = self.writes.iter().any(|(k, v)| *k == 9 && v == &[1]);
+        let mut lease_address = None;
+        let mut lease_mask = None;
         for (kind, value) in &self.writes {
             let row = match current(reply, *kind) {
                 Ok(r) => r,
@@ -340,13 +342,32 @@ impl Change {
             };
             let matches = match kind {
                 2 => text(row.value) == text(value),
-                4 if dhcp => unicast(Ipv4Addr::from(fixed::<4>(row)?)),
-                5 | 6 if dhcp => true,
+                4 if dhcp => {
+                    lease_address = Some(Ipv4Addr::from(fixed::<4>(row)?));
+                    continue;
+                }
+                5 if dhcp => {
+                    lease_mask = Some(Ipv4Addr::from(fixed::<4>(row)?));
+                    continue;
+                }
+                6 if dhcp => continue,
                 _ => row.value == value,
             };
             if !matches {
                 return Ok(false);
             }
+        }
+        if dhcp {
+            let (Some(address), Some(netmask)) = (lease_address, lease_mask) else {
+                return Ok(false);
+            };
+            return Ok(Addressing::Static {
+                address,
+                netmask,
+                gateway: Ipv4Addr::UNSPECIFIED,
+            }
+            .validate()
+            .is_ok());
         }
         Ok(true)
     }

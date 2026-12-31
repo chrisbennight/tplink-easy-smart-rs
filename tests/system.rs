@@ -165,6 +165,27 @@ fn dhcp_profiles_preserve_different_fields() {
         kind: 4,
         value: &[192, 0, 2, 81],
     };
+    for (ip, mask, expected) in [
+        ([192, 0, 2, 255], [255, 255, 255, 0], false),
+        ([192, 0, 2, 0], [255, 255, 255, 0], false),
+        ([192, 0, 2, 255], [255, 255, 0, 0], true),
+        ([192, 0, 2, 15], [255, 0, 255, 0], false),
+    ] {
+        let result = reply(vec![
+            dhcp,
+            Record {
+                kind: 4,
+                value: &ip,
+            },
+            Record {
+                kind: 5,
+                value: &mask,
+            },
+            GW,
+            VLAN,
+        ]);
+        assert_eq!(change.matches(&result).unwrap(), expected);
+    }
     let after = reply(vec![dhcp, lease, MASK, GW, VLAN]);
     assert!(change.matches(&after).unwrap());
     assert!(!information.matches(&after).unwrap());
