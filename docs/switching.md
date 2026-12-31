@@ -80,3 +80,27 @@ negotiation and flow control. The measured profile keeps flow control only
 with auto or 1000 Mbps full duplex. It refuses half duplex on an aggregated
 port. Group 1 takes two to four ports from 1–4 and group 2 from 5–8 on
 that profile. Other devices need separate checks.
+
+## Traffic changes
+
+The [TL-SG108E V6 notes](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs)
+report that priority writes can succeed without effect outside port mode.
+Send 3000 separately to change modes. In mode 0 send one 3001 record
+per port in a single SET. Use the same layouts as reads. Supply the device's
+port count and fresh replies for both mode and priorities. Preserve all
+untouched rows and verify the entire requested table.
+
+Send each 3100, 3101 or 3200 record separately. Use the read layout with
+flag 1 when enabled and 0 when disabled. Rates are multiples of 64 kbps
+up to 1,000,000 on this profile. A zero rate removes the limit. Select
+one or more storm traffic classes only when the rate is nonzero. For
+example, `3200 0009 030100000100000200` limits broadcasts on port 3 to
+512 kbps.
+
+On both measured builds a nonzero ingress limit silently clears storm
+control on the same port and vice versa. Require a fresh, uniquely disabled
+row from the other table before enabling either. Egress is independent.
+The Rust verifier requires matching flags as well as rates. A device
+that reports a reserved flag differently leaves the change unverified.
+Coordinate writers externally. A concurrent edit between read and SET
+can still be lost.

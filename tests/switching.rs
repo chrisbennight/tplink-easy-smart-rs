@@ -1,6 +1,6 @@
 use std::net::Ipv4Addr;
 use tplink_easy_smart::switching::{
-    Change, MulticastGroup, Query, Speed,
+    Change, ChangeError, MulticastGroup, QosMode as Mode, Query, Speed, Storm,
     Switching::{self, *},
 };
 use tplink_easy_smart::{DecodeError, ReadReply, Reading, Record, records};
@@ -290,6 +290,75 @@ fn igmp_requires_both_flags_and_loop_prevention_stays_independent() {
     assert!(
         Change::loop_prevention(false)
             .matches(&reply(&[(0x4300, &[0])]))
+            .unwrap()
+    );
+}
+
+#[test]
+fn priority_writes_need_the_whole_table_in_port_mode() {
+    let mode = reply(&[(0x3000, &[0])]);
+    let other = reply(&[(0x3000, &[2])]);
+    assert!(Change::qos_mode(Mode::Dscp).matches(&other).unwrap());
+    let levels = reply(&[(0x3001, &[2, 1]), (0x3001, &[1, 2])]);
+    let edit = [(2, 3)];
+    let change = Change::priorities(&mode, &levels, 2, &edit).unwrap();
+    let after = reply(&[(0x3001, &[1, 2]), (0x3001, &[2, 3])]);
+    assert_eq!(change.records(), after.records);
+    assert!(change.matches(&after).unwrap());
+    assert!(!change.matches(&levels).unwrap());
+    let extra = reply(&[(0x3001, &[1, 2]), (0x3001, &[2, 3]), (0x3001, &[3, 0])]);
+    assert!(!change.matches(&extra).unwrap());
+    assert!(Change::priorities(&mode, &levels, 3, &edit).is_err());
+    assert!(Change::priorities(&other, &levels, 2, &edit).is_err());
+    assert!(Change::priorities(&mode, &levels, 2, &[(1, 2), (1, 3)]).is_err());
+    assert!(Change::priorities(&mode, &levels, 2, &[(1, 4)]).is_err());
+    let mut foreign = levels;
+    foreign.switch_mac[0] = 2;
+    assert!(Change::priorities(&mode, &foreign, 2, &edit).is_err());
+}
+
+#[test]
+fn ingress_and_storm_limits_cannot_replace_each_other() {
+    let classes = Storm {
+        broadcast: true,
+        ..Storm::default()
+    };
+    let no_ingress = reply(&[(0x3100, &[3, 0, 0, 0, 0, 0])]);
+    let no_storm = reply(&[(0x3200, &[3, 0, 0, 0, 0, 0, 0, 0, 0])]);
+    let ingress = reply(&[(0x3100, &[3, 1, 0, 0, 0, 64])]);
+    let storm = reply(&[(0x3200, &[3, 1, 0, 0, 1, 0, 0, 2, 0])]);
+    let change = Change::storm_control(3, 512, classes, Some(&no_ingress)).unwrap();
+    assert_eq!(change.records(), storm.records);
+    assert!(change.matches(&storm).unwrap());
+    assert!(
+        Change::ingress(3, 64, Some(&no_storm))
+            .unwrap()
+            .matches(&ingress)
+            .unwrap()
+    );
+    assert_eq!(
+        Change::ingress(3, 64, Some(&storm)).err(),
+        Some(ChangeError::LimiterConflict)
+    );
+    assert_eq!(
+        Change::storm_control(3, 512, classes, Some(&ingress)).err(),
+        Some(ChangeError::LimiterConflict)
+    );
+    assert!(Change::ingress(3, 64, None).is_err());
+    assert!(Change::ingress(1, 64, Some(&no_storm)).is_err());
+    assert!(
+        Change::ingress(3, 0, None)
+            .unwrap()
+            .matches(&no_ingress)
+            .unwrap()
+    );
+    assert!(Change::storm_control(3, 0, classes, None).is_err());
+    assert!(Change::egress(3, 65).is_err());
+    assert!(Change::egress(3, 1_000_064).is_err());
+    assert!(
+        Change::egress(3, 1_000_000)
+            .unwrap()
+            .matches(&reply(&[(0x3101, &[3, 1, 0, 15, 66, 64])]))
             .unwrap()
     );
 }
