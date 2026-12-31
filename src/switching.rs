@@ -1,6 +1,9 @@
 //! Ethernet, multicast, VLAN and traffic settings in unpacked read replies.
 //! Port masks use bit zero for port 1. Unknown numeric codes are preserved.
 
+mod change;
+pub use change::{Change, ChangeError, Speed};
+
 use crate::{DecodeError, Reading, Record};
 use std::net::Ipv4Addr;
 

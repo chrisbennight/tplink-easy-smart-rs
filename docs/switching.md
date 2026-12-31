@@ -1,4 +1,4 @@
-# Switching read records
+# Switching records
 
 The [framing reference](protocol.md#framing) defines the envelope. Types below
 are hexadecimal. Each field is one byte unless a width follows in parentheses.
@@ -34,7 +34,7 @@ can include 2200 and 2203. Request group entries and PVIDs separately.
 | 2204, 2205 | MTU VLAN management enabled and management port mask (4) respectively |
 | 2206, 2207 | Port-based management enabled and management port mask (4) respectively |
 | 2208, 2209 | Tagged management enabled and management VLAN ID (2) respectively |
-| 3000 | Quality of service mode, 0 port priority, 1 802.1p, 2 DSCP and 802.1p |
+| 3000 | Quality of service mode, 0 port priority, 1 802.1p, 2 DSCP or DSCP and 802.1p by model |
 | 3001 | Port, traffic priority (0–3) |
 | 3100, 3101 | Ingress or egress port, flag, rate in kbps (4), zero for unlimited |
 | 3200 | Port, flag, unknown unicast, multicast, broadcast, rate in kbps (4) |
@@ -49,3 +49,34 @@ accepts several ten-byte groups in one record.
 For example, the synthetic record `2201 000c 012c 00000005 00000004 7800`
 describes VLAN 300 named x with ports 1 and 3 as members. Only port 3 is
 tagged. Check membership before interpreting a tag bit.
+
+## Utility variants
+
+In utility 1.3.20.0 the SG1016DE VLAN controllers use the shared MTU,
+port-based and tagged beans. They request 2000, 2100 and 2200 respectively.
+Check the replies for optional management settings (2204–2209). The
+SG108E QoS screen uses the common controller. It requests 3000 and 3001
+separately and uses code 2 for either DSCP label according to switch type.
+These client paths do not establish which firmware supports each setting.
+
+## Ethernet and multicast changes
+
+The following SET layouts follow the TL-SG108E V6 [community measurements](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs).
+The Rust `Change` constructors prepare records for one request. Check the
+device's ports, group limits and management path before writing. Compare a
+fresh reply with `matches` even after a successful acknowledgement. A
+missing or repeated target leaves the change unverified.
+
+| SET | Value and readback |
+|---|---|
+| 1000 | Port, enabled, 0, configured speed, 0, configured flow control, 0. Compare only the selected port's three configured fields. |
+| 1200 | Group and member mask. Remove with mask zero. Verify the mask for this group. |
+| 4100 | Same as read. The destination must be outside both source masks and can lose normal connectivity. Ten zero bytes disable mirroring. |
+| 1100 + 1102 | Send both flags in one SET. Request 1100 and compare both flags. |
+| 4300 | One loop prevention flag, read back separately. |
+
+For example, `1000 0007 08010001000100` enables port 8 with automatic
+negotiation and flow control. The measured profile keeps flow control only
+with auto or 1000 Mbps full duplex. It refuses half duplex on an aggregated
+port. Group 1 takes two to four ports from 1–4 and group 2 from 5–8 on
+that profile. Other devices need separate checks.
