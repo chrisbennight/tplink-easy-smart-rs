@@ -24,6 +24,7 @@ use std::fmt;
 
 pub mod poe;
 pub mod switching;
+pub mod system;
 
 /// A borrowed type-length-value record. Repeated types retain their order.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -220,6 +221,7 @@ pub enum Reading<'a> {
         enabled: poe::Setting,
     },
     Switching(switching::Switching<'a>),
+    System(system::System<'a>),
     Other(Record<'a>),
 }
 
@@ -242,6 +244,7 @@ impl<'a> Record<'a> {
         let word = |i: usize| u16::from_be_bytes([v[i], v[i + 1]]);
         let count = |i: usize| u32::from_be_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
         Ok(match self.kind {
+            1..=15 => Reading::System(system::decode(self)?),
             0x3500 => {
                 check(10)?;
                 Reading::Budget {
