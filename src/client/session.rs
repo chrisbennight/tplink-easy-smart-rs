@@ -1,4 +1,4 @@
-use super::{Client, Device, Error, Packet, ReplyKind, deadline};
+use super::{Acknowledgement, Action, Client, Device, Error, Packet, ReplyKind, deadline};
 use crate::{DecodeError, ReadReply, Record, wire};
 use std::{ffi::CStr, io, sync::Arc, time::Duration};
 use tokio::time::Instant;
@@ -109,10 +109,30 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// True after sending a change until verification succeeds, including
-    /// when a pending future is dropped. Reads remain available for inspection.
+    /// True until settings are verified or a maintenance request is
+    /// acknowledged. Cancellation after transmission leaves this set.
+    /// Reads remain available for inspection.
     pub fn pending_change(&self) -> bool {
         self.pending
+    }
+
+    /// Send one deliberate maintenance request. Some actions can interrupt
+    /// service or erase settings. Verify effects separately even after a
+    /// successful acknowledgement. Never automatically repeat an action.
+    pub async fn action(
+        &mut self,
+        client: &mut Client<'_>,
+        action: Action<'_>,
+        timeout: Duration,
+    ) -> Result<Acknowledgement, Error> {
+        let end = deadline(timeout)?;
+        let record = action.record(self.device.mac)?;
+        let packet = self.submit(client, &[record], end).await?;
+        let ack = action
+            .acknowledgement(&packet)
+            .map_err(Error::unconfirmed)?;
+        self.pending = false;
+        Ok(ack)
     }
 
     /// Send one authenticated settings change and check its effects with
@@ -140,9 +160,6 @@ impl<'a> Session<'a> {
         verify: impl FnOnce(&ReadReply<'_>) -> Result<bool, DecodeError>,
     ) -> Result<(), Error> {
         let end = deadline(timeout)?;
-        if self.pending {
-            return Err(Error::PendingChange);
-        }
         if changes.is_empty() || readback.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -150,14 +167,24 @@ impl<'a> Session<'a> {
             )
             .into());
         }
+        // Credentials, session control and maintenance have distinct SET
+        // semantics. A readback callback cannot make them ordinary settings.
+        if changes.iter().any(|r| {
+            matches!(r.kind, 0x0200..=0x0203 | 0x0210 | 0x0901)
+                || matches!(
+                    r.kind,
+                    0x0300 | 0x0301 | 0x0305 | 0x0500 | 0x0600 | 0x0900 | 0x4000 | 0x4200
+                )
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reserved action or account record",
+            )
+            .into());
+        }
         wire::validate(readback)?;
-        wire::validate(changes)?;
-        let records = [self.credentials.as_slice(), changes].concat();
-        let seq = self.send(client, &records, end).await?;
-        // The send succeeded. Record the uncertainty before the next await.
-        self.pending = true;
+        self.submit(client, changes, end).await?;
         let result = async {
-            self.next(client, seq, ReplyKind::Ack, end).await?;
             let packet = self.get(client, readback, end).await?;
             let reply = packet.reply().map_err(Error::Reply)?;
             if !verify(&reply).map_err(Error::Reply)? {
@@ -166,9 +193,28 @@ impl<'a> Session<'a> {
             Ok(())
         }
         .await;
-        result.map_err(|cause| Error::Unconfirmed(Box::new(cause)))?;
+        result.map_err(Error::unconfirmed)?;
         self.pending = false;
         Ok(())
+    }
+
+    async fn submit(
+        &mut self,
+        client: &mut Client<'_>,
+        changes: &[Record<'_>],
+        end: Instant,
+    ) -> Result<Packet, Error> {
+        if self.pending {
+            return Err(Error::PendingChange);
+        }
+        wire::validate(changes)?;
+        let records = [self.credentials.as_slice(), changes].concat();
+        let seq = self.send(client, &records, end).await?;
+        // The send succeeded. Record the uncertainty before the next await.
+        self.pending = true;
+        self.next(client, seq, ReplyKind::Ack, end)
+            .await
+            .map_err(Error::unconfirmed)
     }
 
     async fn get(
