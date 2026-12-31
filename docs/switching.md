@@ -102,5 +102,8 @@ control on the same port and vice versa. Require a fresh, uniquely disabled
 row from the other table before enabling either. Egress is independent.
 The Rust verifier requires matching flags as well as rates. A device
 that reports a reserved flag differently leaves the change unverified.
+Before sending a SET, check that each input reply's switch MAC matches
+the target switch. The offline records contain no address. A disabled
+row from another switch can hide an active limit on this one.
 Coordinate writers externally. A concurrent edit between read and SET
 can still be lost.

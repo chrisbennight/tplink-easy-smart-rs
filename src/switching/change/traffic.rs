@@ -22,7 +22,7 @@ impl Change {
         Self::single(Query::QosMode, vec![mode as u8])
     }
 
-    /// Supply fresh mode and priority replies for the same device. Re-send all
+    /// Supply fresh mode and priority replies from the SET target. Re-send all
     /// ports, replacing only the specified one-based ports with raw priorities 0–3.
     pub fn priorities(
         mode: &ReadReply<'_>,
@@ -85,7 +85,8 @@ impl Change {
     }
 
     /// Zero removes the ingress limit. For a nonzero limit, supply a fresh
-    /// storm-control reply because the device can silently clear that setting.
+    /// storm-control reply. Check its switch MAC against the SET target
+    /// before sending or an active storm limit could be silently cleared.
     pub fn ingress(
         port: u8,
         kbps: u32,
@@ -99,7 +100,8 @@ impl Change {
     }
 
     /// To disable, use zero and no selected traffic classes. Enabling requires
-    /// a fresh ingress reply to check for a conflicting limit.
+    /// a fresh ingress reply. Check its switch MAC against the SET target
+    /// before sending or an active ingress limit could be silently cleared.
     pub fn storm_control(
         port: u8,
         kbps: u32,
