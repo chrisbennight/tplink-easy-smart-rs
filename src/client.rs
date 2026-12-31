@@ -1,0 +1,231 @@
+//! Single-packet ESCP over IPv4 UDP with the static envelope.
+//! Supply the protocol key separately. RC4 provides no integrity or peer
+//! authentication. Use this legacy protocol only on a trusted management LAN.
+
+use crate::{DecodeError, ReadReply, Record, wire};
+use std::{
+    fmt, io,
+    net::{SocketAddr, SocketAddrV4},
+    time::Duration,
+};
+use tokio::{
+    net::UdpSocket,
+    time::{Instant, timeout_at},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub address: SocketAddrV4,
+    pub mac: [u8; 6],
+}
+
+/// Owned reply storage. Record values borrow this packet.
+pub struct Packet {
+    pub device: Device,
+    sequence: u16,
+    bytes: Vec<u8>,
+}
+
+impl Packet {
+    pub fn reply(&self) -> Result<ReadReply<'_>, DecodeError> {
+        ReadReply::parse(&self.bytes, self.sequence, Some(self.device.mac))
+    }
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    Io(io::Error),
+    Reply(DecodeError),
+    Timeout,
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Reply(error) => error.fmt(f),
+            Self::Timeout => f.write_str("ESCP request timed out"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A single socket shared by sequential requests to one or more switches.
+/// Dropping an operation cancels its wait. There are no retries or background tasks.
+pub struct Client<'a> {
+    socket: UdpSocket,
+    drain: std::net::UdpSocket,
+    host: [u8; 6],
+    key: &'a [u8],
+    counter: u16,
+    buffer: Vec<u8>,
+}
+
+impl<'a> Client<'a> {
+    /// Bind the chosen interface address, normally on client port 29809.
+    pub fn bind(local: SocketAddrV4, host: [u8; 6], static_key: &'a [u8]) -> io::Result<Self> {
+        if local.ip().is_unspecified() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "select an IPv4 interface address",
+            ));
+        }
+        wire::apply_static(static_key, &mut [])?;
+        // Tokio can report WouldBlock until the reactor signals readiness,
+        // even when a stale packet is queued. Drain the same socket directly.
+        let drain = std::net::UdpSocket::bind(local)?;
+        drain.set_nonblocking(true)?;
+        drain.set_broadcast(true)?;
+        let socket = UdpSocket::from_std(drain.try_clone()?)?;
+        let counter = getrandom::u32().map_err(io::Error::other)? % 1000;
+        Ok(Self {
+            socket,
+            drain,
+            host,
+            key: static_key,
+            counter: counter as u16,
+            buffer: vec![0; 65_535],
+        })
+    }
+
+    /// Send one discovery to the chosen broadcast address (normally port 29808).
+    /// Deliver matching responses from that port, including duplicates, until
+    /// the window ends. The callback should return promptly.
+    pub async fn discover(
+        &mut self,
+        broadcast: SocketAddrV4,
+        window: Duration,
+        mut receive: impl FnMut(Packet),
+    ) -> Result<(), Error> {
+        let deadline = deadline(window)?;
+        let sequence = self.send(broadcast, None, &[], deadline).await?;
+        while let Some(packet) = self.receive(broadcast, None, sequence, deadline).await? {
+            receive(packet);
+        }
+        Ok(())
+    }
+
+    /// Send one GET on a device accepting the static envelope. A device may
+    /// require a session or credentials for the requested records.
+    pub async fn read(
+        &mut self,
+        device: Device,
+        records: &[Record<'_>],
+        timeout: Duration,
+    ) -> Result<Packet, Error> {
+        let deadline = deadline(timeout)?;
+        let sequence = self
+            .send(device.address, Some(device.mac), records, deadline)
+            .await?;
+        self.receive(device.address, Some(device.mac), sequence, deadline)
+            .await?
+            .ok_or(Error::Timeout)
+    }
+
+    async fn send(
+        &mut self,
+        destination: SocketAddrV4,
+        mac: Option<[u8; 6]>,
+        records: &[Record<'_>],
+        deadline: Instant,
+    ) -> Result<u16, Error> {
+        // Discovery and GET share a reply code. Keep their sequences disjoint.
+        self.counter = (self.counter + 1) % 1000;
+        let sequence = if mac.is_some() {
+            self.counter
+        } else {
+            self.counter + 1000
+        };
+        let mut bytes = wire::request(mac, self.host, sequence, records)?;
+        wire::apply_static(self.key, &mut bytes)?;
+        // Discard queued replies before sequence reuse. Like escp-go, stop
+        // after 64 packets so unrelated traffic cannot starve the send.
+        for _ in 0..64 {
+            match self.drain.recv_from(&mut self.buffer) {
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        loop {
+            timeout_at(deadline, self.socket.writable())
+                .await
+                .map_err(|_| Error::Timeout)??;
+            // Tokio may report readiness first when both futures are ready.
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            match self.socket.try_send_to(&bytes, destination.into()) {
+                Ok(_) => return Ok(sequence),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    async fn receive(
+        &mut self,
+        destination: SocketAddrV4,
+        mac: Option<[u8; 6]>,
+        sequence: u16,
+        deadline: Instant,
+    ) -> Result<Option<Packet>, Error> {
+        while Instant::now() < deadline {
+            let Ok(result) = timeout_at(deadline, self.socket.recv_from(&mut self.buffer)).await
+            else {
+                break;
+            };
+            if Instant::now() >= deadline {
+                break;
+            }
+            let (length, source) = result?;
+            let SocketAddr::V4(address) = source else {
+                continue;
+            };
+            if address.port() != destination.port() || (mac.is_some() && address != destination) {
+                continue;
+            }
+            if length < 16 {
+                continue;
+            }
+            let bytes = &mut self.buffer[..length];
+            wire::apply_static(self.key, bytes)?;
+            if bytes[..2] != [1, 2]
+                || bytes[14..16] != sequence.to_be_bytes()
+                || mac.is_some_and(|m| bytes[2..8] != m)
+            {
+                continue;
+            }
+            match ReadReply::parse(bytes, sequence, mac) {
+                Ok(reply) => {
+                    let device = Device {
+                        address,
+                        mac: reply.switch_mac,
+                    };
+                    return Ok(Some(Packet {
+                        device,
+                        sequence,
+                        bytes: bytes.to_vec(),
+                    }));
+                }
+                Err(error) if mac.is_some() => return Err(Error::Reply(error)),
+                Err(_) => continue,
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn deadline(duration: Duration) -> io::Result<Instant> {
+    Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid time window"))
+}

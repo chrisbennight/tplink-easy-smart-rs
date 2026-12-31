@@ -8,3 +8,11 @@ description = "Rust library for interoperability with TP-Link Easy Smart switche
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dependencies]
+getrandom = { version = "0.4", features = ["std"] }
+rc4 = { version = "0.2", features = ["zeroize"] }
+tokio = { version = "1", features = ["net", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
