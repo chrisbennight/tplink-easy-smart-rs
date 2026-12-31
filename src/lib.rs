@@ -22,6 +22,8 @@
 
 use std::fmt;
 
+pub mod switching;
+
 /// A borrowed type-length-value record. Repeated types retain their order.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Record<'a> {
@@ -208,6 +210,7 @@ pub enum Reading<'a> {
         device_class_code: u16,
         delivery_state: u8,
     },
+    Switching(switching::Switching<'a>),
     Other(Record<'a>),
 }
 
@@ -266,7 +269,7 @@ impl<'a> Record<'a> {
                     rx_bad: count(15),
                 }
             }
-            _ => Reading::Other(self),
+            _ => return switching::decode(self),
         })
     }
 }
