@@ -103,14 +103,19 @@ impl<'a> ReadReply<'a> {
         expected_sequence: u16,
         expected_switch: Option<[u8; 6]>,
     ) -> Result<Self, DecodeError> {
-        Self::parse_for(packet, expected_sequence, expected_switch, 2)
+        Self::parse_for(
+            packet,
+            expected_sequence,
+            expected_switch,
+            wire::ReplyKind::Read,
+        )
     }
 
     fn parse_for(
         packet: &'a [u8],
         expected_sequence: u16,
         expected_switch: Option<[u8; 6]>,
-        operation: u8,
+        kind: wire::ReplyKind,
     ) -> Result<Self, DecodeError> {
         let (h, payload) = packet
             .split_first_chunk::<32>()
@@ -118,7 +123,7 @@ impl<'a> ReadReply<'a> {
         if h[0] != 1 {
             return Err(DecodeError::UnsupportedVersion(h[0]));
         }
-        if h[1] != operation {
+        if h[1] != kind.operation() {
             return Err(DecodeError::UnexpectedOperation(h[1]));
         }
         let declared = u16::from_be_bytes([h[20], h[21]]);
@@ -137,7 +142,7 @@ impl<'a> ReadReply<'a> {
         if expected_switch.is_some_and(|mac| mac != switch_mac) {
             return Err(DecodeError::SwitchMismatch);
         }
-        if h[22..24] != [0, 0] {
+        if h[22..24] != [0, 0] && kind != wire::ReplyKind::Backup {
             return Err(DecodeError::MoreFragments);
         }
         let records = records(payload).collect::<Result<_, _>>()?;

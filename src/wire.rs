@@ -2,6 +2,22 @@ use crate::Record;
 use rc4::{KeyInit, Rc4, StreamCipher};
 use std::io;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplyKind {
+    Read,
+    Ack,
+    Backup,
+}
+
+impl ReplyKind {
+    pub(crate) fn operation(self) -> u8 {
+        match self {
+            Self::Read => 2,
+            Self::Ack | Self::Backup => 4,
+        }
+    }
+}
+
 // Maximum IPv4 UDP payload with a minimal IP header.
 const MAX_PACKET: usize = 65_535 - 20 - 8;
 
