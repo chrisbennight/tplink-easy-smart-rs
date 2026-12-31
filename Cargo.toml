@@ -1,0 +1,10 @@
+[package]
+name = "tplink-easy-smart"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/chrisbennight/tplink-easy-smart-rs"
+description = "Rust library for interoperability with TP-Link Easy Smart switches"
+
+[lints.rust]
+unsafe_code = "forbid"
