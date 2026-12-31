@@ -1,17 +1,19 @@
 //! Interoperability with TP-Link Easy Smart switches.
 //!
-//! Decode the record area of an already unpacked read reply. Collect the
-//! entire iterator to check framing before using any values.
+//! Match an unpacked read reply to the request and decode its PoE budget.
+//! Use [`records`] directly if you already separated the record area.
 //!
 //! ```
-//! use tplink_easy_smart::{records, Reading};
+//! use tplink_easy_smart::{ReadReply, Reading};
 //!
-//! let payload = [
+//! let packet = [
+//!     1, 2, 2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0, 7,
+//!     0, 0, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 //!     0x35, 0x00, 0, 10, 9, 196, 0, 10, 9, 196, 0, 91, 9, 105,
 //!     0xff, 0xff, 0, 0,
 //! ];
-//! let rows = records(&payload).collect::<Result<Vec<_>, _>>()?;
-//! let Reading::Budget { used_dw, .. } = rows[0].reading()? else {
+//! let reply = ReadReply::parse(&packet, 7, Some([2, 0, 0, 0, 0, 1]))?;
+//! let Reading::Budget { used_dw, .. } = reply.records[0].reading()? else {
 //!     panic!("expected a PoE budget");
 //! };
 //! assert_eq!(used_dw, 91); // 9.1 W
@@ -37,10 +39,21 @@ impl fmt::Debug for Record<'_> {
     }
 }
 
-/// Errors contain only metadata about the record.
+/// Errors contain only metadata about the reply or record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DecodeError {
+    TruncatedReplyHeader,
+    UnsupportedVersion(u8),
+    UnexpectedOperation(u8),
+    ReplyLength {
+        declared: u16,
+        actual: usize,
+    },
+    SequenceMismatch,
+    SwitchMismatch,
+    MoreFragments,
+    DeviceError(i32),
     MissingTerminator,
     InvalidTerminator,
     TruncatedHeader,
@@ -58,11 +71,77 @@ pub enum DecodeError {
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid Easy Smart record data ({self:?})")
+        write!(f, "Easy Smart decode error ({self:?})")
     }
 }
 
 impl std::error::Error for DecodeError {}
+
+/// A successful single-packet reply with framing checked for every record.
+/// Values borrow the input packet. Interpret individual records with [`Record::reading`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReadReply<'a> {
+    pub switch_mac: [u8; 6],
+    pub host_mac: [u8; 6],
+    pub sequence: u16,
+    pub records: Vec<Record<'a>>,
+}
+
+impl<'a> ReadReply<'a> {
+    /// Pass the unpacked packet without padding and the request sequence.
+    /// Use `None` for discovery to accept any switch, or supply the expected MAC.
+    /// Both operations share reply code 2. The caller checks the network source.
+    ///
+    /// Only use this for operations known to fit one packet. A nonzero fragment
+    /// field is rejected, but a final fragment alone looks like a whole reply.
+    pub fn parse(
+        packet: &'a [u8],
+        expected_sequence: u16,
+        expected_switch: Option<[u8; 6]>,
+    ) -> Result<Self, DecodeError> {
+        let (h, payload) = packet
+            .split_first_chunk::<32>()
+            .ok_or(DecodeError::TruncatedReplyHeader)?;
+        if h[0] != 1 {
+            return Err(DecodeError::UnsupportedVersion(h[0]));
+        }
+        if h[1] != 2 {
+            return Err(DecodeError::UnexpectedOperation(h[1]));
+        }
+        let declared = u16::from_be_bytes([h[20], h[21]]);
+        if usize::from(declared) != packet.len() {
+            return Err(DecodeError::ReplyLength {
+                declared,
+                actual: packet.len(),
+            });
+        }
+        let sequence = u16::from_be_bytes([h[14], h[15]]);
+        if sequence != expected_sequence {
+            return Err(DecodeError::SequenceMismatch);
+        }
+        let mut switch_mac = [0; 6];
+        switch_mac.copy_from_slice(&h[2..8]);
+        if expected_switch.is_some_and(|mac| mac != switch_mac) {
+            return Err(DecodeError::SwitchMismatch);
+        }
+        if h[22..24] != [0, 0] {
+            return Err(DecodeError::MoreFragments);
+        }
+        let records = records(payload).collect::<Result<_, _>>()?;
+        let code = i32::from_be_bytes([h[16], h[17], h[18], h[19]]);
+        if code != 0 {
+            return Err(DecodeError::DeviceError(code));
+        }
+        let mut host_mac = [0; 6];
+        host_mac.copy_from_slice(&h[8..14]);
+        Ok(Self {
+            switch_mac,
+            host_mac,
+            sequence,
+            records,
+        })
+    }
+}
 
 /// Iterate over a decoded payload excluding its message header and padding.
 ///
