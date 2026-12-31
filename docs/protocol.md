@@ -16,7 +16,7 @@ A type identifies a setting or table. The operation determines how to interpret 
 - **Utility.** Static inspection of [Easy Smart Configuration Utility 1.3.20.0](https://static.tp-link.com/upload/software/2025/202504/20250408/Easy%20Smart%20Configuration%20Utility%20v1.3.20.0.exe.zip)
   found TL-SG1428PE 3.0 in `SwitchType`. The Java classes
   `PoeConfigBean`, `PoeConfigController` and `transfer.TLV` give request
-  types, field order and byte order. The [utility guide](https://www.tp-link.com/us/document/13823/)
+  types, field order and byte order. The [utility guide](https://static.tp-link.com/upload/manual/2025/202510/20251023/1910013735_Easy%20Smart%20Configuration%20Utility_UG_1022.pdf)
   describes user operations. A screen or batch workflow can use several messages.
 - **Firmware.** [TL-SG1428PE 3.0, 1.0.0 Build 20221012 Rel.50168](https://www.tp-link.com/us/support/download/tl-sg1428pe/)
   contains HTTP and TSDP service names. Its web display function `printSpanStr`
@@ -58,6 +58,30 @@ A final empty record of type `ffff` ends the payload. A partial header or
 value, missing marker, nonempty marker or data after the marker is a framing
 error. A known type with a different length needs a separate layout.
 
+## Interpreting status
+
+Keep the signed status from a matched, well-formed reply with the operation,
+record types and firmware version. For example, `ff ff ff fe` at offset 16
+means −2. The [community observations](#evidence) on TL-SG108E V6 include
+these refusals. Status numbers are decimal and record types are hexadecimal.
+
+| Request | Status | Observed condition |
+|---|---|---|
+| GET 000b | −2 | Direct management VLAN query on this model |
+| GET 1100, 1102 and 1101 together | 1 | Multiple types in one query |
+| SET 1200 | 4 or 7415 | Member outside the group's port range or a single member, respectively |
+| SET 1200 | 7205 or 7206 | Member is the mirror destination or a mirrored source, respectively |
+| SET 2101 | 7503 | Port group 9 on an eight-port device |
+| SET 2201 | 7505 | Adding a VLAN when the table already contained 32 entries |
+
+Codes 4 and 7503 occurred with valid credentials. Neither a rejection nor a
+timeout reliably distinguishes session expiry from another login. The
+[utility guide](#evidence) describes a return to the home screen after
+more than 600 idle seconds. This establishes only client behavior.
+[ErrSwitchInUse](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/errors.go)
+is a local check in the Go client. Avoid clearing sessions or repeating a
+write based on these signals. Follow the [post-send checks](transport.md#static-sessions-and-verified-changes).
+
 ## Operation inventory
 
 Types are hexadecimal. The sources above describe candidate operations,
@@ -92,6 +116,12 @@ and link speed code. Four unsigned 32-bit packet counts start at offsets
 received bad packets respectively. On the community profile, state 1 means
 enabled. Link codes 0–6 denote down, automatic, 10 Mbps half and full duplex,
 100 Mbps half and full duplex, and 1 Gbps full duplex, in order.
+
+In Monitoring, the [utility guide](#evidence) says frames longer than
+1518 bytes and shorter than 10000 bytes can count as both good and bad.
+Adding the counters can overcount traffic. Start a fresh baseline after
+a [clear](maintenance.md) or unexplained decrease. A decrease alone cannot
+distinguish a reset from 32-bit wraparound.
 
 ## PoE budget (3500) and port readings (3600)
 
