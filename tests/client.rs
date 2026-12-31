@@ -2,13 +2,15 @@
 //! checks the request bytes independently of the crate's packet writer.
 use rc4::{KeyInit, Rc4, StreamCipher};
 use std::{
+    ffi::CString,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     time::Duration,
 };
 use tokio::{net::UdpSocket, time::timeout};
 use tplink_easy_smart::{
     DecodeError, Record,
-    client::{Client, Device, Error},
+    client::{Client, Device, Error, Session},
+    switching::Change,
 };
 
 const LOCAL: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
@@ -44,7 +46,7 @@ impl Peer {
         }
     }
 
-    async fn request(&self, discovery: bool) -> (SocketAddr, Vec<u8>) {
+    async fn receive(&self) -> (SocketAddr, Vec<u8>) {
         let mut packet = vec![0; 1024];
         let (n, client) = timeout(WAIT, self.socket.recv_from(&mut packet))
             .await
@@ -55,6 +57,12 @@ impl Peer {
             .unwrap()
             .apply_keystream(&mut packet);
         assert_eq!(&packet[8..14], &HOST);
+        assert_eq!(&packet[20..22], &(n as u16).to_be_bytes());
+        (client, packet)
+    }
+
+    async fn request(&self, discovery: bool) -> (SocketAddr, Vec<u8>) {
+        let (client, mut packet) = self.receive().await;
         let seq = u16::from_be_bytes([packet[14], packet[15]]);
         if discovery {
             assert!((1000..2000).contains(&seq));
@@ -66,7 +74,6 @@ impl Peer {
             assert_eq!(&packet[2..8], &SWITCH);
             assert_eq!(&packet[32..], &[0x36, 0, 0, 0, 255, 255, 0, 0]);
         }
-        assert_eq!(&packet[20..22], &(n as u16).to_be_bytes());
         packet[1] = 2;
         packet[2..8].copy_from_slice(&SWITCH);
         (client, packet)
@@ -106,19 +113,14 @@ async fn discovery_delivers_multiple_switches_and_skips_incomplete_replies() {
 async fn cancelled_read_and_foreign_replies_cannot_answer_next_request() {
     let peer = Peer::new().await;
     let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
-    let (addr, mut stale) = tokio::select! {
+    let (_, mut stale) = tokio::select! {
         _ = client.read(peer.device, READ, WAIT) => panic!("first request ended early"),
         first = peer.request(false) => first,
     };
     stale[19] = 8;
-    // Simulate an old queued reply whose sequence is about to be reused.
-    let first = u16::from_be_bytes([stale[14], stale[15]]);
-    let mut queued = stale.clone();
-    queued[14..16].copy_from_slice(&((first + 1) % 1000).to_be_bytes());
-    peer.reply(addr, &queued).await;
     let (result, ()) = tokio::join!(client.read(peer.device, READ, WAIT), async {
         let (addr, mut p) = peer.request(false).await;
-        assert_eq!(queued[14..16], p[14..16]);
+        assert_ne!(stale[14..16], p[14..16]);
         peer.reply(addr, &stale).await;
         p[19] = 7;
         p[7] = 3;
@@ -189,4 +191,158 @@ async fn a_ready_reply_cannot_extend_a_suspended_read() {
     // Leave both the reply and timer ready before polling the read again.
     tokio::time::sleep(window).await;
     assert!(matches!(read.await, Err(Error::Timeout)));
+}
+
+// The device changes its token with every response. Validate the credential
+// framing without printing credential bytes on assertion failures.
+impl Peer {
+    async fn step(
+        &self,
+        token: u16,
+        request: &[u8],
+        response: &[u8],
+        auth: Option<&[CString; 2]>,
+        status: i32,
+    ) {
+        let (addr, mut packet) = self.receive().await;
+        assert_eq!(packet[1], if auth.is_some() { 3 } else { 1 });
+        assert_eq!(&packet[2..8], &self.device.mac);
+        assert!(packet[26..28] == token.to_be_bytes());
+        let mut body = &packet[32..];
+        if let Some(secret) = auth {
+            for (kind, value) in [(0x0200u16, &secret[0]), (0x0202, &secret[1])] {
+                let value = value.to_bytes_with_nul();
+                assert!(body[..2] == kind.to_be_bytes());
+                assert!(body[2..4] == (value.len() as u16).to_be_bytes());
+                assert!(body[4..].starts_with(value));
+                body = &body[4 + value.len()..];
+            }
+        }
+        assert!(body.starts_with(request) && body[request.len()..] == [255, 255, 0, 0]);
+        packet.truncate(32);
+        packet[1] += 1;
+        packet[16..20].copy_from_slice(&status.to_be_bytes());
+        packet[26..28].copy_from_slice(&(token + 1).to_be_bytes());
+        packet.extend(response);
+        packet.extend([255, 255, 0, 0]);
+        let len = packet.len() as u16;
+        packet[20..22].copy_from_slice(&len.to_be_bytes());
+        self.reply(addr, &packet).await;
+    }
+
+    async fn login<'a>(
+        &self,
+        client: &mut Client<'_>,
+        secret: &'a [CString; 2],
+        status: i32,
+    ) -> Result<Session<'a>, Error> {
+        let (result, ()) = tokio::join!(
+            Session::login(client, self.device, &secret[0], &secret[1], WAIT),
+            async {
+                self.step(0, TOKEN, &[], None, 0).await;
+                self.step(1, &[], &[], Some(secret), status).await;
+            }
+        );
+        result
+    }
+}
+
+fn ephemeral() -> [CString; 2] {
+    std::array::from_fn(|_| CString::new(getrandom::u64().unwrap().to_string()).unwrap())
+}
+
+const TOKEN: &[u8] = &[9, 1, 0, 0];
+const SELECT: &[u8] = &[0x43, 0, 0, 0];
+const SET: &[u8] = &[0x43, 0, 0, 1, 1];
+const DISABLED: &[u8] = &[0x43, 0, 0, 1, 0];
+
+#[tokio::test]
+async fn authenticated_changes_need_a_matching_readback() {
+    let peer = Peer::new().await;
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let secret = ephemeral();
+    assert!(matches!(
+        peer.login(&mut client, &secret, 5).await,
+        Err(Error::Reply(DecodeError::DeviceError(5)))
+    ));
+    let mut session = peer.login(&mut client, &secret, 0).await.unwrap();
+    let desired = Change::loop_prevention(true);
+    let writes = desired.records();
+    let readback = [desired.selector()];
+    let mut other = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let result = session
+        .change(&mut other, &writes, &readback, WAIT, |r| desired.matches(r))
+        .await;
+    assert!(matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput));
+    for (token, reply) in [(2, SET), (5, DISABLED)] {
+        let (result, ()) = tokio::join!(
+            session.change(&mut client, &writes, &readback, WAIT, |r| desired
+                .matches(r)),
+            async {
+                peer.step(token, TOKEN, &[], None, 0).await;
+                peer.step(token + 1, SET, &[], Some(&secret), 0).await;
+                peer.step(token + 2, SELECT, reply, None, 0).await;
+            }
+        );
+        if reply == SET {
+            result.unwrap();
+            assert!(!session.pending_change());
+        } else {
+            assert!(
+                matches!(result, Err(Error::Unconfirmed(e)) if matches!(*e,Error::VerificationMismatch))
+            );
+            assert!(session.pending_change());
+        }
+    }
+}
+
+#[tokio::test]
+async fn dropping_a_sent_change_blocks_an_implicit_retry_but_allows_inspection() {
+    let peer = Peer::new().await;
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let secret = ephemeral();
+    let mut session = peer.login(&mut client, &secret, 0).await.unwrap();
+    let desired = Change::loop_prevention(true);
+    let writes = desired.records();
+    let readback = [desired.selector()];
+    tokio::select! {
+        _ = session.change(&mut client, &writes, &readback, WAIT, |_| Ok(true)) => panic!("no acknowledgement sent"),
+        _ = async {
+            peer.step(2, TOKEN, &[], None, 0).await;
+            let (_, packet) = peer.receive().await;
+            assert_eq!(packet[1], 3);
+        } => {}
+    }
+    assert!(session.pending_change());
+    assert!(matches!(
+        session
+            .change(&mut client, &writes, &readback, WAIT, |_| Ok(true))
+            .await,
+        Err(Error::PendingChange)
+    ));
+    let (packet, ()) = tokio::join!(
+        session.read(&mut client, &readback, WAIT),
+        peer.step(3, SELECT, SET, None, 0)
+    );
+    assert!(desired.matches(&packet.unwrap().reply().unwrap()).unwrap());
+}
+
+#[tokio::test]
+async fn interleaved_sessions_keep_tokens_on_their_own_devices() {
+    let first = Peer::new().await;
+    let mut second = Peer::new().await;
+    second.device.mac[5] = 3;
+    second.key = first.key;
+    let mut client = Client::bind(LOCAL, HOST, &first.key).unwrap();
+    let secrets = [ephemeral(), ephemeral()];
+    let mut a = first.login(&mut client, &secrets[0], 0).await.unwrap();
+    let mut b = second.login(&mut client, &secrets[1], 0).await.unwrap();
+    let readback = [Change::loop_prevention(true).selector()];
+    for (session, peer, token) in [(&mut a, &first, 2), (&mut b, &second, 2)] {
+        let (result, ()) = tokio::join!(
+            session.read(&mut client, &readback, WAIT),
+            peer.step(token, SELECT, SET, None, 0)
+        );
+        assert_eq!(result.unwrap().device, peer.device);
+    }
 }

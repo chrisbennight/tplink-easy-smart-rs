@@ -1,0 +1,175 @@
+use super::{Client, Device, Error, Packet, deadline};
+use crate::{DecodeError, ReadReply, Record, wire};
+use std::{ffi::CStr, io, sync::Arc, time::Duration};
+use tokio::time::Instant;
+
+const TOKEN: Record<'static> = Record {
+    kind: 0x0901,
+    value: &[],
+};
+
+/// A device-bound static session. The caller owns both NUL-terminated
+/// credential strings. Dropping this value only releases local state.
+pub struct Session<'a> {
+    owner: Arc<()>,
+    device: Device,
+    credentials: [Record<'a>; 2],
+    token: u16,
+    pending: bool,
+}
+
+impl<'a> Session<'a> {
+    /// Use the static login sequence only on a compatible device.
+    /// Credential bytes are sent unchanged, including the final NUL. Supply
+    /// UTF-8 for the SG1024DE V7 reference profile.
+    /// Token retrieval and login share a deadline. Neither is retried.
+    pub async fn login(
+        client: &mut Client<'_>,
+        device: Device,
+        username: &'a CStr,
+        password: &'a CStr,
+        timeout: Duration,
+    ) -> Result<Self, Error> {
+        let end = deadline(timeout)?;
+        let mut session = Self {
+            owner: Arc::clone(&client.identity),
+            device,
+            credentials: [
+                Record {
+                    kind: 0x0200,
+                    value: username.to_bytes_with_nul(),
+                },
+                Record {
+                    kind: 0x0202,
+                    value: password.to_bytes_with_nul(),
+                },
+            ],
+            token: 0,
+            pending: false,
+        };
+        let credentials = session.credentials;
+        let seq = session.send(client, &credentials, end).await?;
+        session.ack(client, seq, end).await?;
+        Ok(session)
+    }
+
+    pub async fn read(
+        &mut self,
+        client: &mut Client<'_>,
+        records: &[Record<'_>],
+        timeout: Duration,
+    ) -> Result<Packet, Error> {
+        self.get(client, records, deadline(timeout)?).await
+    }
+
+    /// True after sending a change until verification succeeds, including
+    /// when a pending future is dropped. Reads remain available for inspection.
+    pub fn pending_change(&self) -> bool {
+        self.pending
+    }
+
+    /// Send one authenticated settings change and check its effects with
+    /// a fresh read. Only use this for settings readable at the same endpoint.
+    /// If verification fails or the operation is cancelled after transmission,
+    /// inspect the device and establish a fresh session before changing it again.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use tplink_easy_smart::{client::{Client, Error, Session}, switching::Change};
+    ///
+    /// async fn apply(session: &mut Session<'_>, client: &mut Client<'_>, desired: &Change)
+    ///     -> Result<(), Error>
+    /// {
+    ///     session.change(client, &desired.records(), &[desired.selector()],
+    ///         Duration::from_secs(3), |reply| desired.matches(reply)).await
+    /// }
+    /// ```
+    pub async fn change(
+        &mut self,
+        client: &mut Client<'_>,
+        changes: &[Record<'_>],
+        readback: &[Record<'_>],
+        timeout: Duration,
+        verify: impl FnOnce(&ReadReply<'_>) -> Result<bool, DecodeError>,
+    ) -> Result<(), Error> {
+        let end = deadline(timeout)?;
+        if self.pending {
+            return Err(Error::PendingChange);
+        }
+        if changes.is_empty() || readback.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a change and a readback are required",
+            )
+            .into());
+        }
+        wire::validate(readback)?;
+        wire::validate(changes)?;
+        let records = [self.credentials.as_slice(), changes].concat();
+        let seq = self.send(client, &records, end).await?;
+        // The send succeeded. Record the uncertainty before the next await.
+        self.pending = true;
+        let result = async {
+            self.ack(client, seq, end).await?;
+            let packet = self.get(client, readback, end).await?;
+            let reply = packet.reply().map_err(Error::Reply)?;
+            if !verify(&reply).map_err(Error::Reply)? {
+                return Err(Error::VerificationMismatch);
+            }
+            Ok(())
+        }
+        .await;
+        result.map_err(|cause| Error::Unconfirmed(Box::new(cause)))?;
+        self.pending = false;
+        Ok(())
+    }
+
+    async fn get(
+        &mut self,
+        client: &mut Client<'_>,
+        records: &[Record<'_>],
+        end: Instant,
+    ) -> Result<Packet, Error> {
+        // Every write first fetches a token here. Bind the session to its
+        // original socket even when two networks use the same addresses.
+        if !Arc::ptr_eq(&self.owner, &client.identity) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "session belongs to another client",
+            )
+            .into());
+        }
+        let packet = client.get(self.device, records, self.token, end).await?;
+        self.token = u16::from_be_bytes([packet.bytes[26], packet.bytes[27]]);
+        Ok(packet)
+    }
+
+    async fn send(
+        &mut self,
+        client: &mut Client<'_>,
+        records: &[Record<'_>],
+        end: Instant,
+    ) -> Result<u16, Error> {
+        wire::validate(records)?;
+        self.get(client, &[TOKEN], end).await?;
+        client
+            .send(
+                self.device.address,
+                Some(self.device.mac),
+                records,
+                self.token,
+                true,
+                end,
+            )
+            .await
+    }
+
+    async fn ack(&mut self, client: &mut Client<'_>, seq: u16, end: Instant) -> Result<(), Error> {
+        let packet = client
+            .receive(self.device.address, Some(self.device.mac), seq, 4, end)
+            .await?
+            .ok_or(Error::Timeout)?;
+        self.token = u16::from_be_bytes([packet.bytes[26], packet.bytes[27]]);
+        Ok(())
+    }
+}

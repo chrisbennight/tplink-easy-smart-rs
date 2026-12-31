@@ -6,12 +6,16 @@ use crate::{DecodeError, ReadReply, Record, wire};
 use std::{
     fmt, io,
     net::{SocketAddr, SocketAddrV4},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
     net::UdpSocket,
     time::{Instant, timeout_at},
 };
+
+mod session;
+pub use session::Session;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -38,6 +42,11 @@ pub enum Error {
     Io(io::Error),
     Reply(DecodeError),
     Timeout,
+    /// The switch may have applied the change. Inspect its state before proceeding.
+    Unconfirmed(Box<Error>),
+    /// This session still has a change with an unknown outcome.
+    PendingChange,
+    VerificationMismatch,
 }
 
 impl From<io::Error> for Error {
@@ -51,6 +60,13 @@ impl fmt::Display for Error {
         match self {
             Self::Io(error) => error.fmt(f),
             Self::Reply(error) => error.fmt(f),
+            Self::Unconfirmed(error) => write!(f, "change unconfirmed ({error})"),
+            Self::PendingChange => {
+                f.write_str("inspect the pending change before starting a new session")
+            }
+            Self::VerificationMismatch => {
+                f.write_str("readback differs from the requested settings")
+            }
             Self::Timeout => f.write_str("ESCP request timed out"),
         }
     }
@@ -61,6 +77,7 @@ impl std::error::Error for Error {}
 /// A single socket shared by sequential requests to one or more switches.
 /// Dropping an operation cancels its wait. There are no retries or background tasks.
 pub struct Client<'a> {
+    identity: Arc<()>,
     socket: UdpSocket,
     drain: std::net::UdpSocket,
     host: [u8; 6],
@@ -87,6 +104,7 @@ impl<'a> Client<'a> {
         let socket = UdpSocket::from_std(drain.try_clone()?)?;
         let counter = getrandom::u32().map_err(io::Error::other)? % 1000;
         Ok(Self {
+            identity: Arc::new(()),
             socket,
             drain,
             host,
@@ -106,8 +124,8 @@ impl<'a> Client<'a> {
         mut receive: impl FnMut(Packet),
     ) -> Result<(), Error> {
         let deadline = deadline(window)?;
-        let sequence = self.send(broadcast, None, &[], deadline).await?;
-        while let Some(packet) = self.receive(broadcast, None, sequence, deadline).await? {
+        let sequence = self.send(broadcast, None, &[], 0, false, deadline).await?;
+        while let Some(packet) = self.receive(broadcast, None, sequence, 2, deadline).await? {
             receive(packet);
         }
         Ok(())
@@ -121,11 +139,27 @@ impl<'a> Client<'a> {
         records: &[Record<'_>],
         timeout: Duration,
     ) -> Result<Packet, Error> {
-        let deadline = deadline(timeout)?;
+        self.get(device, records, 0, deadline(timeout)?).await
+    }
+
+    async fn get(
+        &mut self,
+        device: Device,
+        records: &[Record<'_>],
+        token: u16,
+        deadline: Instant,
+    ) -> Result<Packet, Error> {
         let sequence = self
-            .send(device.address, Some(device.mac), records, deadline)
+            .send(
+                device.address,
+                Some(device.mac),
+                records,
+                token,
+                false,
+                deadline,
+            )
             .await?;
-        self.receive(device.address, Some(device.mac), sequence, deadline)
+        self.receive(device.address, Some(device.mac), sequence, 2, deadline)
             .await?
             .ok_or(Error::Timeout)
     }
@@ -135,6 +169,8 @@ impl<'a> Client<'a> {
         destination: SocketAddrV4,
         mac: Option<[u8; 6]>,
         records: &[Record<'_>],
+        token: u16,
+        write: bool,
         deadline: Instant,
     ) -> Result<u16, Error> {
         // Discovery and GET share a reply code. Keep their sequences disjoint.
@@ -144,7 +180,7 @@ impl<'a> Client<'a> {
         } else {
             self.counter + 1000
         };
-        let mut bytes = wire::request(mac, self.host, sequence, records)?;
+        let mut bytes = wire::request(mac, self.host, sequence, records, token, write)?;
         wire::apply_static(self.key, &mut bytes)?;
         // Discard queued replies before sequence reuse. Like escp-go, stop
         // after 64 packets so unrelated traffic cannot starve the send.
@@ -176,6 +212,7 @@ impl<'a> Client<'a> {
         destination: SocketAddrV4,
         mac: Option<[u8; 6]>,
         sequence: u16,
+        operation: u8,
         deadline: Instant,
     ) -> Result<Option<Packet>, Error> {
         while Instant::now() < deadline {
@@ -198,13 +235,13 @@ impl<'a> Client<'a> {
             }
             let bytes = &mut self.buffer[..length];
             wire::apply_static(self.key, bytes)?;
-            if bytes[..2] != [1, 2]
+            if bytes[..2] != [1, operation]
                 || bytes[14..16] != sequence.to_be_bytes()
                 || mac.is_some_and(|m| bytes[2..8] != m)
             {
                 continue;
             }
-            match ReadReply::parse(bytes, sequence, mac) {
+            match ReadReply::parse_for(bytes, sequence, mac, operation) {
                 Ok(reply) => {
                     let device = Device {
                         address,
@@ -228,4 +265,41 @@ fn deadline(duration: Duration) -> io::Result<Instant> {
     Instant::now()
         .checked_add(duration)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid time window"))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn discards_reply_queued_before_sequence_reuse() {
+    let local = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
+    let peer = UdpSocket::bind(local).await.unwrap();
+    let SocketAddr::V4(address) = peer.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).unwrap();
+    let mut client = Client::bind(local, [2; 6], &key).unwrap();
+    let seq = (client.counter + 1) % 1000;
+    let mac = Some([4; 6]);
+    let mut reply = wire::request(mac, client.host, seq, &[], 0, false).unwrap();
+    reply[1] = 2;
+    wire::apply_static(&key, &mut reply).unwrap();
+    peer.send_to(&reply, client.socket.local_addr().unwrap())
+        .await
+        .unwrap();
+
+    // A completed UDP send does not guarantee delivery, even on loopback.
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut head = [0; 64];
+    timeout_at(end, client.socket.peek_from(&mut head))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        client.send(address, mac, &[], 0, false, end).await.unwrap(),
+        seq
+    );
+    assert_eq!(
+        client.drain.peek_from(&mut head).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }

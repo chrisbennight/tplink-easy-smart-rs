@@ -102,13 +102,22 @@ impl<'a> ReadReply<'a> {
         expected_sequence: u16,
         expected_switch: Option<[u8; 6]>,
     ) -> Result<Self, DecodeError> {
+        Self::parse_for(packet, expected_sequence, expected_switch, 2)
+    }
+
+    fn parse_for(
+        packet: &'a [u8],
+        expected_sequence: u16,
+        expected_switch: Option<[u8; 6]>,
+        operation: u8,
+    ) -> Result<Self, DecodeError> {
         let (h, payload) = packet
             .split_first_chunk::<32>()
             .ok_or(DecodeError::TruncatedReplyHeader)?;
         if h[0] != 1 {
             return Err(DecodeError::UnsupportedVersion(h[0]));
         }
-        if h[1] != 2 {
+        if h[1] != operation {
             return Err(DecodeError::UnexpectedOperation(h[1]));
         }
         let declared = u16::from_be_bytes([h[20], h[21]]);
