@@ -56,7 +56,8 @@ or prove the file's origin. Never stitch fragments across requests.
 Protect the file and its source MAC, model, hardware and firmware metadata.
 Keep the contents out of logs. A later process can pass saved bytes to
 `BackupProfile::restore` with the recorded source and fresh target identity.
-The builder requires an exact identity match, the selected profile's length
+The library requires an exact identity and version match as a precaution.
+Device restrictions may differ. It also checks the selected profile's length
 and prefix, and the 8000-byte maximum enforced by SystemConfigController's
 file chooser. This limit applies to restore input only. These checks rely on
 trusted metadata. Verify that the file is genuine and compatible before use.
