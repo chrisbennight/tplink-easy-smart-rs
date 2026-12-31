@@ -1,5 +1,5 @@
 use super::{Acknowledgement, Action, Client, Device, Error, Packet, ReplyKind, deadline};
-use crate::{DecodeError, ReadReply, Record, wire};
+use crate::{DecodeError, ReadReply, Record, account::Replacement, wire};
 use std::{ffi::CStr, io, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
@@ -13,7 +13,8 @@ const TOKEN: Record<'static> = Record {
 pub struct Session<'a> {
     owner: Arc<()>,
     device: Device,
-    credentials: [Record<'a>; 2],
+    username: &'a CStr,
+    password: &'a CStr,
     token: u16,
     pending: bool,
 }
@@ -34,23 +35,38 @@ impl<'a> Session<'a> {
         let mut session = Self {
             owner: Arc::clone(&client.identity),
             device,
-            credentials: [
-                Record {
-                    kind: 0x0200,
-                    value: username.to_bytes_with_nul(),
-                },
-                Record {
-                    kind: 0x0202,
-                    value: password.to_bytes_with_nul(),
-                },
-            ],
+            username,
+            password,
             token: 0,
             pending: false,
         };
-        let credentials = session.credentials;
+        let credentials = session.credentials();
         let seq = session.send(client, &credentials, end).await?;
         session.next(client, seq, ReplyKind::Ack, end).await?;
         Ok(session)
+    }
+
+    fn credentials(&self) -> [Record<'a>; 2] {
+        [(0x0200, self.username), (0x0202, self.password)].map(|(kind, field)| Record {
+            kind,
+            value: field.to_bytes_with_nul(),
+        })
+    }
+
+    /// Replace the account once using the SG1024DE V7 reference format.
+    /// This consumes the old session, including on cancellation or failure.
+    /// Arrange recovery first. Confirm an acknowledgement with a fresh login.
+    /// If interrupted after transmission, treat the outcome as unknown.
+    pub async fn replace_credentials(
+        mut self,
+        client: &mut Client<'_>,
+        replacement: &Replacement<'_>,
+        timeout: Duration,
+    ) -> Result<Acknowledgement, Error> {
+        let records = replacement.records(self.username, self.password);
+        self.submit_request(client, &records, deadline(timeout)?)
+            .await?;
+        Ok(Acknowledgement::Accepted)
     }
 
     pub async fn read(
@@ -76,7 +92,7 @@ impl<'a> Session<'a> {
         mut receive: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> Result<(), Error> {
         let end = deadline(timeout)?;
-        let [user, password] = self.credentials;
+        let [user, password] = self.credentials();
         let request = [
             user,
             password,
@@ -204,12 +220,23 @@ impl<'a> Session<'a> {
         changes: &[Record<'_>],
         end: Instant,
     ) -> Result<Packet, Error> {
+        wire::validate(changes)?;
+        let records = [self.credentials().as_slice(), changes].concat();
+        self.submit_request(client, &records, end).await
+    }
+
+    // An account replacement supplies the complete operation 3 payload.
+    // Only ordinary actions and settings need the login fields prepended.
+    async fn submit_request(
+        &mut self,
+        client: &mut Client<'_>,
+        records: &[Record<'_>],
+        end: Instant,
+    ) -> Result<Packet, Error> {
         if self.pending {
             return Err(Error::PendingChange);
         }
-        wire::validate(changes)?;
-        let records = [self.credentials.as_slice(), changes].concat();
-        let seq = self.send(client, &records, end).await?;
+        let seq = self.send(client, records, end).await?;
         // The send succeeded. Record the uncertainty before the next await.
         self.pending = true;
         self.next(client, seq, ReplyKind::Ack, end)

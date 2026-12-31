@@ -110,3 +110,13 @@ support and plan for local recovery.
 The ordinary change API rejects account, session-control and maintenance
 records because their effects cannot be checked as ordinary settings.
 Backup has its own multipart receive path. Firmware transfer remains open.
+
+## Account replacement
+
+`Session::replace_credentials` refreshes the token and sends exactly the
+[four account records](account.md) supplied by the replacement builder.
+The operation consumes the old session, even on cancellation. Choose a
+compatible profile and prepare local recovery. Treat a lost reply or
+cancellation after transmission as an uncertain result. Confirm access
+with a new session after acknowledgement. The client never retries the
+change or switches between credential sets.

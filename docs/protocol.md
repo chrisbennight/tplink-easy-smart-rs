@@ -66,7 +66,7 @@ are pending. Open entries make no claim about device support.
 
 | Family | Types or workflow | Read status | Change or action to verify |
 |---|---|---|---|
-| System | Discovery, identity, capabilities, sessions | Open | Login, logout, [offline account replacement](account.md) |
+| System | Discovery, identity, capabilities, sessions | Open | Login, logout, [account replacement](transport.md#account-replacement) |
 | Device | 0001–000f | [Decoded](system.md) | [Offline changes](system.md#change-records) for name, address, DHCP, management VLAN and LED. [Manual save](transport.md#maintenance-actions) awaits acknowledgement. Persistence is unverified. |
 | Ethernet | 1000, 1200, 4100 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for ports, flow control, aggregation and mirroring |
 | Statistics | 4000 | Decoded | [Clear counters](maintenance.md) separately from polling |
