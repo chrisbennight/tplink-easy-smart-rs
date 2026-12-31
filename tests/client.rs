@@ -204,6 +204,21 @@ impl Peer {
         auth: Option<&[CString; 2]>,
         status: i32,
     ) {
+        let (addr, mut packet) = self.check_request(token, request, auth).await;
+        packet[16..20].copy_from_slice(&status.to_be_bytes());
+        packet.extend(response);
+        packet.extend([255, 255, 0, 0]);
+        let len = packet.len() as u16;
+        packet[20..22].copy_from_slice(&len.to_be_bytes());
+        self.reply(addr, &packet).await;
+    }
+
+    async fn check_request(
+        &self,
+        token: u16,
+        request: &[u8],
+        auth: Option<&[CString; 2]>,
+    ) -> (SocketAddr, Vec<u8>) {
         let (addr, mut packet) = self.receive().await;
         assert_eq!(packet[1], if auth.is_some() { 3 } else { 1 });
         assert_eq!(&packet[2..8], &self.device.mac);
@@ -221,13 +236,8 @@ impl Peer {
         assert!(body.starts_with(request) && body[request.len()..] == [255, 255, 0, 0]);
         packet.truncate(32);
         packet[1] += 1;
-        packet[16..20].copy_from_slice(&status.to_be_bytes());
         packet[26..28].copy_from_slice(&(token + 1).to_be_bytes());
-        packet.extend(response);
-        packet.extend([255, 255, 0, 0]);
-        let len = packet.len() as u16;
-        packet[20..22].copy_from_slice(&len.to_be_bytes());
-        self.reply(addr, &packet).await;
+        (addr, packet)
     }
 
     async fn login<'a>(
@@ -344,5 +354,46 @@ async fn interleaved_sessions_keep_tokens_on_their_own_devices() {
             peer.step(token, SELECT, SET, None, 0)
         );
         assert_eq!(result.unwrap().device, peer.device);
+    }
+}
+
+#[tokio::test]
+async fn backup_preserves_packet_boundaries_and_requires_the_final_packet() {
+    let peer = Peer::new().await;
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let secret = ephemeral();
+    let mut session = peer.login(&mut client, &secret, 0).await.unwrap();
+    for (token, complete) in [(2, true), (4, false)] {
+        let mut fragments = Vec::new();
+        let (result, ()) = tokio::join!(
+            session.backup(&mut client, Duration::from_millis(250), |part| {
+                fragments.push(part.to_vec());
+                Ok(())
+            }),
+            async {
+                peer.step(token, TOKEN, &[], None, 0).await;
+                let (addr, header) = peer
+                    .check_request(token + 1, &[3, 0, 0, 0], Some(&secret))
+                    .await;
+                let mut first = header.clone();
+                first[23] = 1;
+                first.extend([3, 0, 0, 2, 1, 2, 3, 0, 0, 1, 3, 255, 255, 0, 0]);
+                first[20..22].copy_from_slice(&47u16.to_be_bytes());
+                peer.reply(addr, &first).await;
+                if complete {
+                    let mut last = header;
+                    last.extend([3, 0, 0, 1, 4, 255, 255, 0, 0]);
+                    last[20..22].copy_from_slice(&41u16.to_be_bytes());
+                    peer.reply(addr, &last).await;
+                }
+            }
+        );
+        if complete {
+            result.unwrap();
+            assert_eq!(fragments, [vec![1, 2, 3], vec![4]]);
+        } else {
+            assert!(matches!(result, Err(Error::Timeout)));
+            assert_eq!(fragments, [vec![1, 2, 3]]);
+        }
     }
 }

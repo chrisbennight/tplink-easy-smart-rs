@@ -2,7 +2,8 @@
 
 This document describes unpacked read and discovery replies. See the
 [UDP transport](transport.md) for static discovery, sessions, reads and
-verified changes. Protected sessions and multipart assembly remain open.
+verified changes and [backup fragments](transport.md#configuration-downloads).
+Protected sessions remain open.
 A type identifies a setting or table. The operation determines how to interpret its value.
 
 ## Evidence
@@ -66,11 +67,11 @@ are pending. Open entries make no claim about device support.
 | Family | Types or workflow | Read status | Change or action to verify |
 |---|---|---|---|
 | System | Discovery, identity, capabilities, sessions | Open | Login, logout, account management |
-| Device | 0001–000f | [Decoded](system.md) | [Offline changes](system.md#change-records) for name, address, DHCP, management VLAN and LED. Manual save remains open. |
+| Device | 0001–000f | [Decoded](system.md) | [Offline changes](system.md#change-records) for name, address, DHCP, management VLAN and LED. [Manual save](maintenance.md) is encoded offline. Persistence is unverified. |
 | Ethernet | 1000, 1200, 4100 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for ports, flow control, aggregation and mirroring |
 | Statistics | 4000 | Decoded | [Clear counters](maintenance.md) separately from polling |
 | Multicast and loops | 1100–1102, 4300 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for IGMP, report suppression and loop prevention |
-| VLAN | 2000, 2100–2102, 2200–2209 | [Decoded](switching.md) | MTU, port and 802.1Q modes, membership, tags, PVIDs |
+| VLAN | 2000, 2100–2102, 2200–2209 | [Decoded](switching.md) | [Offline SET and readback](switching.md#vlan-changes) for modes, membership, tags, PVIDs and management |
 | Traffic | 3000–3001, 3100–3101, 3200 | [Decoded](switching.md) | [Offline SET and readback](switching.md#traffic-changes) for QoS, priority, bandwidth and storm control |
 | Power over Ethernet (PoE) | 3500, 3600 | [Decoded](poe.md) | Budget, port enablement, priority and limit encoded offline |
 | PoE recovery and extend | 3700, 3800, 3900 | [Decoded](poe.md) | Global and per-port recovery and extended range encoded offline |

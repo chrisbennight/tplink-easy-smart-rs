@@ -45,7 +45,8 @@ a 2258-byte file starting with `23 89 23 89`. The first packet contributes
 clears it. Other builds require independent confirmation of these values.
 
 For each download, check packet framing and completion in the transport.
-Concatenate the 0300 values within each packet and call `Backup::push` once
+The [transport](transport.md) concatenates the 0300 values within each packet.
+Pass a callback to `Session::backup` that calls `Backup::push` once
 per packet in arrival order. Start a fresh assembler for each attempt using
 the expected profile and source MAC. Discard it after any error or timeout.
 Call `Backup::confirm` on two independently completed downloads. It checks

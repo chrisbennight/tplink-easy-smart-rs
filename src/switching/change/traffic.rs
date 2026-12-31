@@ -79,6 +79,7 @@ impl Change {
             .map(|(port, priority)| (Query::Priorities as u16, vec![port, priority]))
             .collect();
         Ok(Self {
+            table: None,
             read: Query::Priorities,
             writes,
         })
