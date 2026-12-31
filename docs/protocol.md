@@ -1,8 +1,8 @@
-# Easy Smart switch protocol reference, draft 0.1
+# Easy Smart switch protocol reference, draft 0.2
 
-This document describes decoded read records. Network access, session handling,
-message assembly and configuration changes remain open. A type identifies a
-setting or table. The operation determines how to interpret its value.
+This document describes unpacked read and discovery replies. Network access,
+session handling, message assembly and configuration changes remain open.
+A type identifies a setting or table. The operation determines how to interpret its value.
 
 ## Evidence
 
@@ -24,13 +24,33 @@ setting or table. The operation determines how to interpret its value.
 ## Framing
 
 The utility and community client use UDP 29808 at the switch and 29809 at
-the client. The community format uses a 32-byte header followed by records.
-The decoder accepts only the record area of a complete, unpacked read reply,
-including its end marker. Exclude the header and any transport padding.
+the client. The utility’s `transfer.PacketHead` and the [community packet codec](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/internal/wire/packet.go)
+use a 32-byte header. All multibyte fields use big-endian order.
 
-All multibyte fields use big-endian order. A type-length-value record (TLV)
-has a two-byte type, a two-byte unsigned value length and exactly that many
-value bytes. Preserve repeated types in order, including unknown records.
+| Offset | Bytes | Read and discovery replies |
+|---|---|---|
+| 0 | 1 | Version 1 |
+| 1 | 1 | Operation 2 replies to both discovery (0) and read (1) |
+| 2 | 6 | Switch MAC address |
+| 8 | 6 | Host MAC address |
+| 14 | 2 | Request sequence |
+| 16 | 4 | Signed device status, zero for success |
+| 20 | 2 | Unpacked packet length including header and end marker, excluding padding |
+| 22 | 2 | Fragment field |
+| 24 | 8 | Left uninterpreted by the read decoder |
+
+Match the sequence and, for a known device, its switch MAC before attributing a
+result. For discovery the responder can vary. Check the network source separately.
+A successful reply may contain only the end marker after the header.
+
+The utility labels offset 22 “fragment offset”. The community client observed
+a 1 when more backup packets followed and 0 on the last packet. Reject nonzero
+values for single-packet operations. Zero alone cannot distinguish a final
+fragment from a complete reply. Keep multipart operations such as backup separate.
+
+A type-length-value record (TLV) has a two-byte type, a two-byte unsigned
+value length and exactly that many value bytes.
+Preserve repeated types in order, including unknown records.
 A final empty record of type `ffff` ends the payload. A partial header or
 value, missing marker, nonempty marker or data after the marker is a framing
 error. A known type with a different length needs a separate layout.
@@ -95,9 +115,12 @@ can be idle.
 
 ### Worked example
 
-Synthetic hexadecimal records, one per line, followed by the end marker.
+Synthetic 68-byte reply to sequence 7, with a two-line header, two records
+and the end marker. Values are hexadecimal.
 
 ```text
+01 02 020000000001 020000000002 0007
+00000000 0044 0000 0000000000000000
 3500 000a 09c4 000a 09c4 005b 0969
 3600 000e 18 01 02 012c 0025 0045 021c 014a 02
 ffff 0000
