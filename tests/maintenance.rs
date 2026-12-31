@@ -15,9 +15,17 @@ const OTHER: [u8; 6] = [2, 0, 0, 0, 0, 2];
 #[test]
 fn individual_actions_are_set_records() {
     for (record, kind, value) in [
-        (maintenance::save(), 0x0900, &[][..]),
+        (
+            maintenance::save(maintenance::ActionProfile::Utility),
+            0x0900,
+            &[][..],
+        ),
         (maintenance::clear_statistics(), 0x4000, &[]),
-        (maintenance::factory_reset(), 0x0500, &[]),
+        (
+            maintenance::factory_reset(maintenance::ActionProfile::Utility),
+            0x0500,
+            &[],
+        ),
         (maintenance::reboot(false), 0x0305, &[0]),
         (maintenance::reboot(true), 0x0305, &[1]),
     ] {

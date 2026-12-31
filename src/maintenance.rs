@@ -11,11 +11,31 @@
 use crate::Record;
 use std::io;
 
+/// Choose the documented sender's payload for manual save and factory reset.
+/// Verify device compatibility before sending. Never retry using the other form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActionProfile {
+    /// Easy Smart Configuration Utility 1.3.20.0.
+    Utility,
+    /// TPLinkSwitchLibrary at c008d81.
+    SwitchLibrary,
+}
+
+impl ActionProfile {
+    fn value(self) -> &'static [u8] {
+        match self {
+            Self::Utility => &[],
+            Self::SwitchLibrary => &[1],
+        }
+    }
+}
+
 /// Persist current settings on devices with manual saving.
-pub fn save() -> Record<'static> {
+pub fn save(profile: ActionProfile) -> Record<'static> {
     Record {
         kind: 0x0900,
-        value: &[],
+        value: profile.value(),
     }
 }
 
@@ -36,10 +56,10 @@ pub fn reboot(save_settings: bool) -> Record<'static> {
 }
 
 /// Erase the switch's configuration and restore factory defaults.
-pub fn factory_reset() -> Record<'static> {
+pub fn factory_reset(profile: ActionProfile) -> Record<'static> {
     Record {
         kind: 0x0500,
-        value: &[],
+        value: profile.value(),
     }
 }
 
