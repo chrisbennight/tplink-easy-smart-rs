@@ -1,4 +1,4 @@
-# UDP discovery and reads
+# UDP transport
 
 Use `client::Client` in a Tokio runtime with networking and timers. Bind one
 client per interface to its IPv4 address and UDP port 29809. Supply that
@@ -20,7 +20,7 @@ the values. A matching switch error or malformed reply ends the read.
 
 Use the 32-byte reply header layout with operation 0 for discovery or 1 for
 a read. Set the switch MAC to zero for discovery. Include the host MAC,
-sequence and total length. Other header fields are zero. Append the request
+sequence and total length. Other header fields start at zero. Append the request
 records in order and the empty end marker. Discovery has just the marker.
 The IPv4 UDP payload limit is 65,507 bytes. Apply static RC4 to the whole
 packet with a fresh stream per datagram.
@@ -29,12 +29,41 @@ The [Go client](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1
 reports delayed discovery responses mistaken for reads on TL-SG108E V6.
 The [TypeScript client](https://github.com/1-TB/TPLinkSwitchLibrary/tree/c008d8100134a0c8f4446c12b552d6893cd2df2c)
 also tracks sequences on TL-SG1024DE V7 build 20230616. This client uses
-0–999 for reads and 1000–1999 for discovery. It discards up to 64 queued replies
+0–999 for reads and changes and 1000–1999 for discovery. It discards up to 64 queued replies
 before sending so unrelated traffic cannot delay the request indefinitely.
 It serializes requests on the socket. An old reply can still match after
-sequence reuse if it arrives late or survives the bounded drain. The time budget covers draining,
-sending and receiving. Dropping a future ends the wait. Nothing retries.
+sequence reuse if it arrives late or survives the bounded drain. The time
+budget covers draining, sending and receiving. Dropping a future ends the wait. Nothing retries.
 
 Loopback tests use temporary keys and ports. Hardware compatibility, replies
 from alternate ports, session protection and multipart operations remain
 unverified. A device may require a login before it accepts a read.
+
+## Static sessions and verified changes
+
+The [SG1024DE V7 client](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/client.ts)
+uses this sequence in legacy mode. Its [packet codec](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/protocol.ts)
+and the utility’s `PacketHead` place a two-byte token at offset 26.
+
+1. Start with token zero. Read an empty record of type `0901`. Use the token
+   returned in the header of each successful reply for the next request.
+2. Send operation 3 with records `0200` and `0202` for the username and
+   password, each encoded as UTF-8 with a trailing NUL. Expect operation 4,
+   matching device and sequence, a zero status and valid record framing.
+3. For a settings change, repeat the token read and send the credentials
+   followed by the settings in one operation 3 packet. After acknowledgement,
+   read the relevant settings with operation 1 and compare their values.
+
+`Session::login` borrows both NUL-terminated strings. Keep each session with
+its device and use the same client for subsequent calls. Sessions can take
+turns on that client. A different client is rejected before transmission.
+Dropping a session releases local state without sending a command that could
+clear another client’s session.
+
+`Session::change` expects a readback selector and a comparison function.
+Use it for settings readable at the same endpoint. A post-send failure is
+`Unconfirmed`, including a mismatch or error reported by the switch. After
+a failure or cancellation check `pending_change()`. When true, inspect the
+state before starting a fresh session. Further changes on the uncertain
+session are blocked. The library never resends a change or infers expiry
+from silence. Protected login variants require separate support.

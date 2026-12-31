@@ -5,27 +5,41 @@ use std::io;
 // Maximum IPv4 UDP payload with a minimal IP header.
 const MAX_PACKET: usize = 65_535 - 20 - 8;
 
-pub(crate) fn request(
-    switch: Option<[u8; 6]>,
-    host: [u8; 6],
-    sequence: u16,
-    records: &[Record<'_>],
-) -> io::Result<Vec<u8>> {
-    let mut bytes = vec![0; 32];
-    bytes[0] = 1;
-    if let Some(mac) = switch {
-        bytes[1] = 1;
-        bytes[2..8].copy_from_slice(&mac);
-    }
-    bytes[8..14].copy_from_slice(&host);
-    bytes[14..16].copy_from_slice(&sequence.to_be_bytes());
+pub(crate) fn validate(records: &[Record<'_>]) -> io::Result<usize> {
+    let mut length = 36; // Header and end marker.
     for record in records {
-        if record.kind == u16::MAX || record.value.len() + 8 + bytes.len() > MAX_PACKET {
+        length += 4 + record.value.len();
+        if record.kind == u16::MAX || length > MAX_PACKET {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "reserved record type or oversized UDP request",
             ));
         }
+    }
+    Ok(length)
+}
+
+pub(crate) fn request(
+    switch: Option<[u8; 6]>,
+    host: [u8; 6],
+    sequence: u16,
+    records: &[Record<'_>],
+    token: u16,
+    write: bool,
+) -> io::Result<Vec<u8>> {
+    // Reserve once so adding records cannot leave credential copies in
+    // discarded allocations before the packet is wrapped.
+    let mut bytes = Vec::with_capacity(validate(records)?);
+    bytes.resize(32, 0);
+    bytes[0] = 1;
+    if let Some(mac) = switch {
+        bytes[1] = if write { 3 } else { 1 };
+        bytes[2..8].copy_from_slice(&mac);
+    }
+    bytes[8..14].copy_from_slice(&host);
+    bytes[14..16].copy_from_slice(&sequence.to_be_bytes());
+    bytes[26..28].copy_from_slice(&token.to_be_bytes());
+    for record in records {
         bytes.extend(record.kind.to_be_bytes());
         bytes.extend((record.value.len() as u16).to_be_bytes());
         bytes.extend(record.value);
