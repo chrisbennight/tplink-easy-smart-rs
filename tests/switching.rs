@@ -266,7 +266,11 @@ fn mirror_and_aggregation_use_big_endian_masks_and_explicit_removal() {
 }
 
 #[test]
-fn igmp_requires_both_flags_and_loop_prevention_stays_independent() {
+fn igmp_layouts_and_loop_prevention_have_independent_readback() {
+    let basic = Change::snooping(true);
+    let flag = reply(&[(0x1100, &[1])]);
+    assert_eq!(basic.records(), flag.records);
+    assert!(basic.matches(&flag).unwrap());
     let igmp = Change::igmp(true, false);
     assert_eq!(igmp.selector(), Query::Snooping.record());
     assert_eq!(

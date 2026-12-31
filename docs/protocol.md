@@ -1,8 +1,9 @@
 # Easy Smart switch protocol reference, draft 0.2
 
 This document describes unpacked read and discovery replies. See the
-[UDP transport](transport.md) for static discovery, sessions, reads and
-verified changes and [backup fragments](transport.md#configuration-downloads).
+[UDP transport](transport.md) for static discovery, sessions, reads,
+verified changes, [backup fragments](transport.md#configuration-downloads)
+and [maintenance actions](transport.md#maintenance-actions).
 Protected sessions remain open.
 A type identifies a setting or table. The operation determines how to interpret its value.
 
@@ -61,12 +62,13 @@ error. A known type with a different length needs a separate layout.
 
 Types are hexadecimal. The sources above describe candidate operations,
 including variants across devices. **Decoded** means a synthetic read fixture
-passes. All native device checks, writes, limits, errors and persistence tests
-are pending. Open entries make no claim about device support.
+passes. The [transport](transport.md) has loopback tests. Native hardware
+checks for reads, writes, limits, errors and persistence are pending.
+Open entries make no claim about device support.
 
 | Family | Types or workflow | Read status | Change or action to verify |
 |---|---|---|---|
-| System | Discovery, identity, capabilities, sessions | Open | Login, logout, [offline account replacement](account.md) |
+| System | Discovery, identity, capabilities, sessions | [Discovery and static login tested on loopback](transport.md#static-sessions-and-verified-changes), [utility profiles](profiles.md) | [Offline account replacement](account.md). Protected sessions and logout remain open. |
 | Device | 0001–000f | [Decoded](system.md) | [Offline changes](system.md#change-records) for name, address, DHCP, management VLAN and LED. [Manual save](transport.md#maintenance-actions) awaits acknowledgement. Persistence is unverified. |
 | Ethernet | 1000, 1200, 4100 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for ports, flow control, aggregation and mirroring |
 | Statistics | 4000 | Decoded | [Clear counters](maintenance.md) separately from polling |
@@ -78,9 +80,9 @@ are pending. Open entries make no claim about device support.
 | Maintenance | 0300, 0301, 0305, 0500, 0900, 4200 | [Backup fragments and cable results decoded](maintenance.md) | [Maintenance actions](transport.md#maintenance-actions) with matched acknowledgements. Device effects remain unverified. |
 | Firmware | 0600 and subsequent transfer | Open | [Single and batch firmware upgrades](maintenance.md) |
 
-Track model-specific screens such as SG1016DE VLAN and SG108E QoS separately
-until their record formats are compared. Record the model, revision, firmware,
-utility version, direction and observed result for each hardware check.
+Use the [device profiles](profiles.md) and [switching variants](switching.md#utility-variants)
+to distinguish SG1016DE VLAN and SG108E QoS workflows. Record the model,
+revision, firmware, utility version, direction and result for each hardware check.
 
 ## Ethernet statistics (4000)
 
