@@ -17,7 +17,9 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+mod action;
 mod session;
+pub use action::{Acknowledgement, Action};
 pub use session::Session;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,12 @@ pub enum Error {
     /// This session still has a change with an unknown outcome.
     PendingChange,
     VerificationMismatch,
+}
+
+impl Error {
+    fn unconfirmed(self) -> Self {
+        Self::Unconfirmed(Box::new(self))
+    }
 }
 
 impl From<io::Error> for Error {

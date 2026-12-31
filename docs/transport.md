@@ -90,3 +90,22 @@ Keep attempts separate. A delayed reply can match after sequence reuse.
 Discard partial output on error or cancellation.
 Check fragment and file lengths against the device profile and compare
 independent downloads before trusting the data. Keep backup bytes out of logs.
+
+## Maintenance actions
+
+Use `Session::action` to send one [maintenance request](maintenance.md) with
+a refreshed token. It uses operation 3 and waits for one operation 4 reply.
+`Acknowledgement::Accepted` confirms receipt only. Inspect the resulting
+state separately. Cable tests return the result for the requested port.
+A missing or invalid result leaves the action unconfirmed. After transmission,
+the same cancellation and uncertainty rules apply as for settings changes.
+
+`Action::Restore` checks the profile, file and supplied device metadata and
+requires the target MAC to match the current session. It sends one UDP
+datagram. The network may fragment large datagrams. Hardware delivery and
+recovery still need lab tests. `Action::FactoryReset` uses the utility’s
+empty record variant. Check device support and plan for local recovery.
+
+The ordinary change API rejects account, session-control and maintenance
+records because their effects cannot be checked as ordinary settings.
+Backup has its own multipart receive path. Firmware transfer remains open.
