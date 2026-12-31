@@ -22,6 +22,7 @@
 
 use std::fmt;
 
+pub mod poe;
 pub mod switching;
 
 /// A borrowed type-length-value record. Repeated types retain their order.
@@ -210,6 +211,14 @@ pub enum Reading<'a> {
         device_class_code: u16,
         delivery_state: u8,
     },
+    Recovery {
+        enabled: poe::Setting,
+    },
+    PortRecovery(poe::PortRecovery),
+    Extend {
+        port: u8,
+        enabled: poe::Setting,
+    },
     Switching(switching::Switching<'a>),
     Other(Record<'a>),
 }
@@ -255,6 +264,34 @@ impl<'a> Record<'a> {
                     voltage_dv: word(9),
                     device_class_code: word(11),
                     delivery_state: v[13],
+                }
+            }
+            0x3700 => {
+                check(1)?;
+                Reading::Recovery {
+                    enabled: v[0].into(),
+                }
+            }
+            0x3800 => {
+                check(20)?;
+                Reading::PortRecovery(poe::PortRecovery {
+                    port: v[0],
+                    target: [v[1], v[2], v[3], v[4]].into(),
+                    startup_secs: word(5),
+                    interval_secs: word(7),
+                    failure_threshold: word(9),
+                    break_secs: word(11),
+                    failures: word(13),
+                    reboots: word(15),
+                    total_pings: word(17),
+                    enabled: v[19].into(),
+                })
+            }
+            0x3900 => {
+                check(2)?;
+                Reading::Extend {
+                    port: v[0],
+                    enabled: v[1].into(),
                 }
             }
             0x4000 => {

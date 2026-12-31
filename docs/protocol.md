@@ -72,8 +72,8 @@ are pending. Open entries make no claim about device support.
 | Multicast and loops | 1100–1102, 4300 | [Decoded](switching.md) | IGMP snooping, report suppression, loop prevention |
 | VLAN | 2000, 2100–2102, 2200–2209 | [Decoded](switching.md) | MTU, port and 802.1Q modes, membership, tags, PVIDs |
 | Traffic | 3000–3001, 3100–3101, 3200 | [Decoded](switching.md) | QoS, port priority, bandwidth, storm control |
-| Power over Ethernet (PoE) | 3500, 3600 | Decoded | Budget, port enablement, priority, limit |
-| PoE recovery and extend | 3700, 3800, 3900 | Open | Global and per-port recovery, extended range |
+| Power over Ethernet (PoE) | 3500, 3600 | [Decoded](poe.md) | Budget, port enablement, priority and limit encoded offline |
+| PoE recovery and extend | 3700, 3800, 3900 | [Decoded](poe.md) | Global and per-port recovery and extended range encoded offline |
 | Maintenance | 0300 backup and utility workflows | Open | Restore, cable tests, restart, reset, single and batch firmware upgrades |
 
 Track model-specific screens such as SG1016DE VLAN and SG108E QoS separately
