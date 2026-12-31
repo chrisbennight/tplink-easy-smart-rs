@@ -67,9 +67,9 @@ are pending. Open entries make no claim about device support.
 |---|---|---|---|
 | System | Discovery, identity, capabilities, sessions | Open | Login, logout, account management |
 | Device | 0002, 0004–0006, 0009, 000a, 000b, 000d, 000e | Open | Name, address, DHCP, management VLAN, LED, save |
-| Ethernet | 1000, 1200, 4100 | [Decoded](switching.md) | Port settings, flow control, aggregation, mirroring |
+| Ethernet | 1000, 1200, 4100 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for ports, flow control, aggregation and mirroring |
 | Statistics | 4000 | Decoded | Clear counters separately from polling |
-| Multicast and loops | 1100–1102, 4300 | [Decoded](switching.md) | IGMP snooping, report suppression, loop prevention |
+| Multicast and loops | 1100–1102, 4300 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for IGMP, report suppression and loop prevention |
 | VLAN | 2000, 2100–2102, 2200–2209 | [Decoded](switching.md) | MTU, port and 802.1Q modes, membership, tags, PVIDs |
 | Traffic | 3000–3001, 3100–3101, 3200 | [Decoded](switching.md) | QoS, port priority, bandwidth, storm control |
 | Power over Ethernet (PoE) | 3500, 3600 | [Decoded](poe.md) | Budget, port enablement, priority and limit encoded offline |

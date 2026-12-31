@@ -1,9 +1,9 @@
 use std::net::Ipv4Addr;
 use tplink_easy_smart::switching::{
-    MulticastGroup, Query,
+    Change, MulticastGroup, Query, Speed,
     Switching::{self, *},
 };
-use tplink_easy_smart::{DecodeError, Reading, Record, records};
+use tplink_easy_smart::{DecodeError, ReadReply, Reading, Record, records};
 
 fn row(kind: u16, value: &[u8]) -> Switching<'_> {
     let Reading::Switching(row) = (Record { kind, value }).reading().unwrap() else {
@@ -192,4 +192,104 @@ fn malformed_lengths_do_not_create_partial_entries() {
             Err(DecodeError::UnexpectedLength { .. })
         ));
     }
+}
+
+fn reply<'a>(rows: &[(u16, &'a [u8])]) -> ReadReply<'a> {
+    ReadReply {
+        switch_mac: [1; 6],
+        host_mac: [2; 6],
+        sequence: 3,
+        records: rows
+            .iter()
+            .map(|&(kind, value)| Record { kind, value })
+            .collect(),
+    }
+}
+
+#[test]
+fn port_readback_ignores_negotiated_state_but_requires_one_configured_match() {
+    let change = Change::port(8, true, Speed::Auto, true).unwrap();
+    assert_eq!(
+        change.records(),
+        [Record {
+            kind: 0x1000,
+            value: &[8, 1, 0, 1, 0, 1, 0]
+        }]
+    );
+    let port = (0x1000, &[8, 1, 2, 1, 6, 1, 0][..]);
+    let other = (0x1000, &[7, 1, 1, 1, 6, 1, 1][..]);
+    assert!(change.matches(&reply(&[other, port])).unwrap());
+    assert!(!change.matches(&reply(&[other])).unwrap());
+    assert!(!change.matches(&reply(&[port, port])).unwrap());
+    assert!(
+        !change
+            .matches(&reply(&[(0x1000, &[8, 1, 2, 1, 6, 0, 1])]))
+            .unwrap()
+    );
+    assert!(change.matches(&reply(&[(0x1000, &[])])).is_err());
+    assert!(Change::port(0, true, Speed::Auto, false).is_err());
+    assert!(Change::port(8, true, Speed::Full100, true).is_err());
+}
+
+#[test]
+fn mirror_and_aggregation_use_big_endian_masks_and_explicit_removal() {
+    let mirror = Change::mirror(3, 1 << 31, 2).unwrap();
+    assert!(
+        mirror
+            .matches(&reply(&[(0x4100, &[1, 3, 128, 0, 0, 0, 0, 0, 0, 2])]))
+            .unwrap()
+    );
+    assert!(
+        Change::disable_mirror()
+            .matches(&reply(&[(0x4100, &[0; 10])]))
+            .unwrap()
+    );
+    assert!(Change::mirror(32, 0, 1 << 31).is_err());
+    assert!(Change::mirror(0, 1, 0).is_err());
+    assert!(Change::mirror(1, 0, 0).is_err());
+    let group = Change::aggregation(2, 0x300).unwrap();
+    assert!(
+        group
+            .matches(&reply(&[
+                (0x1200, &[1, 0, 0, 0, 3]),
+                (0x1200, &[2, 0, 0, 3, 0])
+            ]))
+            .unwrap()
+    );
+    assert!(
+        Change::aggregation(2, 0)
+            .unwrap()
+            .matches(&reply(&[(0x1200, &[2, 0, 0, 0, 0])]))
+            .unwrap()
+    );
+    assert!(Change::aggregation(2, 1).is_err());
+}
+
+#[test]
+fn igmp_requires_both_flags_and_loop_prevention_stays_independent() {
+    let igmp = Change::igmp(true, false);
+    assert_eq!(igmp.selector(), Query::Snooping.record());
+    assert_eq!(
+        igmp.records(),
+        [
+            Record {
+                kind: 0x1100,
+                value: &[1]
+            },
+            Record {
+                kind: 0x1102,
+                value: &[0]
+            }
+        ]
+    );
+    assert!(
+        igmp.matches(&reply(&[(0x1102, &[0]), (0x1100, &[1])]))
+            .unwrap()
+    );
+    assert!(!igmp.matches(&reply(&[(0x1100, &[1])])).unwrap());
+    assert!(
+        Change::loop_prevention(false)
+            .matches(&reply(&[(0x4300, &[0])]))
+            .unwrap()
+    );
 }
