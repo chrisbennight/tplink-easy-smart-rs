@@ -9,7 +9,8 @@ use std::{
 use tokio::{net::UdpSocket, time::timeout};
 use tplink_easy_smart::{
     DecodeError, Record,
-    client::{Client, Device, Error, Session},
+    client::{Acknowledgement, Action, Client, Device, Error, Session},
+    maintenance::{BackupProfile, CableTest, Condition, RestoreDevice},
     switching::Change,
 };
 
@@ -47,7 +48,7 @@ impl Peer {
     }
 
     async fn receive(&self) -> (SocketAddr, Vec<u8>) {
-        let mut packet = vec![0; 1024];
+        let mut packet = vec![0; 8192];
         let (n, client) = timeout(WAIT, self.socket.recv_from(&mut packet))
             .await
             .unwrap()
@@ -396,4 +397,76 @@ async fn backup_preserves_packet_boundaries_and_requires_the_final_packet() {
             assert_eq!(fragments, [vec![1, 2, 3]]);
         }
     }
+}
+
+#[tokio::test]
+async fn reserved_records_require_a_separate_action() {
+    let peer = Peer::new().await;
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let secret = ephemeral();
+    let mut session = peer.login(&mut client, &secret, 0).await.unwrap();
+    for kind in [
+        0x0202, 0x0210, 0x0300, 0x0301, 0x0500, 0x0600, 0x4000, 0x4200,
+    ] {
+        let writes = [READ[0], Record { kind, value: &[] }];
+        let result = session
+            .change(&mut client, &writes, READ, WAIT, |_| Ok(true))
+            .await;
+        assert!(
+            matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+        );
+    }
+    let test = CableTest::new(3, 8).unwrap();
+    let (ack, ()) = tokio::join!(
+        session.action(&mut client, Action::CableTest(&test), WAIT),
+        async {
+            peer.step(2, TOKEN, &[], None, 0).await;
+            peer.step(
+                3,
+                &[0x42, 0, 0, 6, 3, 1, 0, 0, 0, 0],
+                &[0x42, 0, 0, 6, 3, 2, 0, 0, 0, 26],
+                Some(&secret),
+                0,
+            )
+            .await;
+        }
+    );
+    let Acknowledgement::Cable(result) = ack.unwrap() else {
+        panic!("missing cable result")
+    };
+    assert_eq!(result.condition, Condition::Open);
+    assert_eq!(result.distance, 26);
+}
+
+#[tokio::test]
+async fn restore_checks_session_target_and_sends_one_file_record() {
+    let peer = Peer::new().await;
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let secret = ephemeral();
+    let mut session = peer.login(&mut client, &secret, 0).await.unwrap();
+    let mut file = [0; 2258];
+    file[..4].copy_from_slice(&[0x23, 0x89, 0x23, 0x89]);
+    let restore = |mac| {
+        let identity = RestoreDevice {
+            mac,
+            model: b"test",
+            hardware: b"6",
+            firmware: b"synthetic",
+        };
+        Action::Restore {
+            profile: BackupProfile::SG108E_V6,
+            file: &file,
+            source: identity,
+            target: identity,
+        }
+    };
+    let mismatch = session.action(&mut client, restore([4; 6]), WAIT).await;
+    assert!(matches!(mismatch, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput));
+    let (ack, ()) = tokio::join!(session.action(&mut client, restore(SWITCH), WAIT), async {
+        peer.step(2, TOKEN, &[], None, 0).await;
+        let mut request = vec![3, 1, 8, 0xd2];
+        request.extend(file);
+        peer.step(3, &request, &[], Some(&secret), 0).await;
+    });
+    assert_eq!(ack.unwrap(), Acknowledgement::Accepted);
 }

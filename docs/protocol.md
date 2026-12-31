@@ -67,7 +67,7 @@ are pending. Open entries make no claim about device support.
 | Family | Types or workflow | Read status | Change or action to verify |
 |---|---|---|---|
 | System | Discovery, identity, capabilities, sessions | Open | Login, logout, [offline account replacement](account.md) |
-| Device | 0001–000f | [Decoded](system.md) | [Offline changes](system.md#change-records) for name, address, DHCP, management VLAN and LED. [Manual save](maintenance.md) is encoded offline. Persistence is unverified. |
+| Device | 0001–000f | [Decoded](system.md) | [Offline changes](system.md#change-records) for name, address, DHCP, management VLAN and LED. [Manual save](transport.md#maintenance-actions) awaits acknowledgement. Persistence is unverified. |
 | Ethernet | 1000, 1200, 4100 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for ports, flow control, aggregation and mirroring |
 | Statistics | 4000 | Decoded | [Clear counters](maintenance.md) separately from polling |
 | Multicast and loops | 1100–1102, 4300 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for IGMP, report suppression and loop prevention |
@@ -75,7 +75,7 @@ are pending. Open entries make no claim about device support.
 | Traffic | 3000–3001, 3100–3101, 3200 | [Decoded](switching.md) | [Offline SET and readback](switching.md#traffic-changes) for QoS, priority, bandwidth and storm control |
 | Power over Ethernet (PoE) | 3500, 3600 | [Decoded](poe.md) | Budget, port enablement, priority and limit encoded offline |
 | PoE recovery and extend | 3700, 3800, 3900 | [Decoded](poe.md) | Global and per-port recovery and extended range encoded offline |
-| Maintenance | 0300, 0301, 0305, 0500, 0900, 4200 | [Backup fragments and cable results decoded](maintenance.md) | Restore, restart, reset, manual save and cable test requests encoded offline |
+| Maintenance | 0300, 0301, 0305, 0500, 0900, 4200 | [Backup fragments and cable results decoded](maintenance.md) | [Maintenance actions](transport.md#maintenance-actions) with matched acknowledgements. Device effects remain unverified. |
 | Firmware | 0600 and subsequent transfer | Open | [Single and batch firmware upgrades](maintenance.md) |
 
 Track model-specific screens such as SG1016DE VLAN and SG108E QoS separately
