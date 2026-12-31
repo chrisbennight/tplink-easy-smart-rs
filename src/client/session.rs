@@ -20,6 +20,8 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     /// Use the static login sequence only on a compatible device.
+    /// Credential bytes are sent unchanged, including the final NUL. Supply
+    /// UTF-8 for the SG1024DE V7 reference profile.
     /// Token retrieval and login share a deadline. Neither is retried.
     pub async fn login(
         client: &mut Client<'_>,

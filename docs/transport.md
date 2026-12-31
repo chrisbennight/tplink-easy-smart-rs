@@ -48,13 +48,15 @@ and the utility’s `PacketHead` place a two-byte token at offset 26.
 1. Start with token zero. Read an empty record of type `0901`. Use the token
    returned in the header of each successful reply for the next request.
 2. Send operation 3 with records `0200` and `0202` for the username and
-   password, each encoded as UTF-8 with a trailing NUL. Expect operation 4,
-   matching device and sequence, a zero status and valid record framing.
+   password. The reference client uses UTF-8 with a trailing NUL for each.
+   Expect operation 4, matching device and sequence, a zero status and valid
+   record framing.
 3. For a settings change, repeat the token read and send the credentials
    followed by the settings in one operation 3 packet. After acknowledgement,
    read the relevant settings with operation 1 and compare their values.
 
-`Session::login` borrows both NUL-terminated strings. Keep each session with
+`Session::login` borrows the NUL-terminated credential bytes and sends
+them unchanged. Supply UTF-8 for this profile. Keep each session with
 its device and use the same client for subsequent calls. Sessions can take
 turns on that client. A different client is rejected before transmission.
 Dropping a session releases local state without sending a command that could
