@@ -60,8 +60,20 @@ fn port_groups_move_members_to_and_from_the_default() {
             .matches(&start)
             .unwrap()
     );
-    assert!(Change::port_vlan(&after, 9, 1).is_err());
-    assert!(Change::port_vlan(&after, 3, 256).is_err());
+    let empty = Record {
+        kind: 0x2101,
+        value: &[3, 0, 0, 0, 0],
+    };
+    let mut with_empty = after;
+    with_empty.records.push(empty);
+    let remove = Change::port_vlan(&with_empty, 2, 0).unwrap();
+    assert!(!remove.matches(&start).unwrap());
+    let mut kept = reply(&[mode, limit, (0x2101, &[1, 0, 0, 0, 255])]);
+    kept.records.push(empty);
+    assert!(remove.matches(&kept).unwrap());
+    assert!(Change::port_vlan(&start, 2, 255).is_err());
+    assert!(Change::port_vlan(&with_empty, 9, 1).is_err());
+    assert!(Change::port_vlan(&with_empty, 3, 256).is_err());
 }
 
 const MODE: (u16, &[u8]) = (0x2200, &[1]);
@@ -97,7 +109,14 @@ fn tagged_updates_verify_surviving_rows_including_deletions() {
         Some(ChangeError::TableFull)
     );
     assert!(Change::tagged_vlan(&after, 300, 1, 0, "new").is_ok());
-    assert!(Change::tagged_vlan(&after, 1, 0, 0, "").is_err());
+    let overlap = reply(&[
+        MODE,
+        LIMIT,
+        DEFAULT,
+        (0x2201, &[0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0]),
+    ]);
+    assert!(Change::tagged_vlan(&overlap, 1, 0, 0, "").is_err());
+    assert!(Change::tagged_vlan(&after, 1, 1, 0, "lost").is_err());
     assert!(Change::tagged_vlan(&before, 300, 1, 2, "").is_err());
     assert!(Change::tagged_vlan(&before, 300, 1, 0, "bad name").is_err());
 }

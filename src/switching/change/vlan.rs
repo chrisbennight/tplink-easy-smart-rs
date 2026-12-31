@@ -98,7 +98,7 @@ impl Table {
                 assigned |= entry.members;
             }
         }
-        if entries.is_empty() || entries.len() > usize::from(limit) {
+        if !entries.contains_key(&1) || entries.len() > usize::from(limit) {
             return Err(IncompleteSnapshot);
         }
         Ok(Self {
@@ -161,10 +161,14 @@ impl Change {
         if let Some(entry) = old {
             default.members |= entry.members;
         }
-        for e in table.entries.values_mut() {
-            e.members &= !members;
+        if default.members & !members == 0 {
+            return Err(ChangeError::InvalidMembership);
         }
-        table.entries.retain(|&id, e| id == 1 || e.members != 0);
+        table.entries.retain(|_, entry| {
+            let was_empty = entry.members == 0;
+            entry.members &= !members;
+            was_empty || entry.members != 0
+        });
         if members != 0 {
             table.entries.insert(
                 id,
@@ -209,7 +213,7 @@ impl Change {
             return Err(ChangeError::InvalidMembership);
         }
         if members == 0 {
-            if table.entries.remove(&id).is_none() {
+            if id == 1 || table.entries.remove(&id).is_none() {
                 return Err(ChangeError::InvalidVlan);
             }
         } else {

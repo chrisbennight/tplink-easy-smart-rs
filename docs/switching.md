@@ -134,6 +134,12 @@ profile.
 | 2202 | Port and PVID as read. One record per edited port in one SET. Verify each unique port. |
 | 2204–2209 | Send one flag, mask or VLAN ID as read. Query 2000 for MTU, 2100 for port-based or 2208 for tagged management. |
 
+The [utility guide](https://www.tp-link.com/us/document/13823/) (pp. 54, 56–58)
+protects VLAN 1 in both modes. Keep at least one member in port group 1.
+In tagged mode, a port may leave VLAN 1 only if another VLAN covers it.
+The guide describes automatic reassignment to VLAN 1. To avoid relying
+on this across models, explicitly add replacement membership first.
+
 The offline group and tagged edits require an active mode, row limit
 and at least one membership row. The caller must supply the complete
 table. Check its combined port mask against the device inventory. The
