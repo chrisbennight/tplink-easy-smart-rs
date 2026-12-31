@@ -61,7 +61,8 @@ These client paths do not establish which firmware supports each setting.
 
 ## Ethernet and multicast changes
 
-The following SET layouts follow the TL-SG108E V6 [community measurements](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs).
+The single-flag IGMP layout comes from the [utility controllers](profiles.md#switching-variants)
+for TL-SG1016DE and TL-SG1024DE 1.0. The other SET layouts follow the TL-SG108E V6 [community measurements](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs).
 The Rust `Change` constructors prepare records for one request. Check the
 device's ports, group limits and management path before writing. Compare a
 fresh reply with `matches` even after a successful acknowledgement. A
