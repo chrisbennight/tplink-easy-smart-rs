@@ -173,3 +173,20 @@ async fn rejects_invalid_records_and_distinguishes_timeout_from_device_failure()
     );
     assert!(matches!(result, Err(Error::Timeout)));
 }
+
+#[tokio::test]
+async fn a_ready_reply_cannot_extend_a_suspended_read() {
+    let peer = Peer::new().await;
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let window = Duration::from_millis(100);
+    let read = client.read(peer.device, READ, window);
+    tokio::pin!(read);
+    let (addr, packet) = tokio::select! {
+        _ = &mut read => panic!("read ended before receiving the request"),
+        request = peer.request(false) => request,
+    };
+    peer.reply(addr, &packet).await;
+    // Leave both the reply and timer ready before polling the read again.
+    tokio::time::sleep(window).await;
+    assert!(matches!(read.await, Err(Error::Timeout)));
+}

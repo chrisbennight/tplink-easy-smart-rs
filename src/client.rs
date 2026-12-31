@@ -155,13 +155,20 @@ impl<'a> Client<'a> {
                 Err(e) => return Err(e.into()),
             }
         }
-        if Instant::now() >= deadline {
-            return Err(Error::Timeout);
+        loop {
+            timeout_at(deadline, self.socket.writable())
+                .await
+                .map_err(|_| Error::Timeout)??;
+            // Tokio may report readiness first when both futures are ready.
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            match self.socket.try_send_to(&bytes, destination.into()) {
+                Ok(_) => return Ok(sequence),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e.into()),
+            }
         }
-        timeout_at(deadline, self.socket.send_to(&bytes, destination))
-            .await
-            .map_err(|_| Error::Timeout)??;
-        Ok(sequence)
     }
 
     async fn receive(
@@ -176,6 +183,9 @@ impl<'a> Client<'a> {
             else {
                 break;
             };
+            if Instant::now() >= deadline {
+                break;
+            }
             let (length, source) = result?;
             let SocketAddr::V4(address) = source else {
                 continue;
