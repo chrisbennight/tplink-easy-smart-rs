@@ -266,3 +266,40 @@ fn deadline(duration: Duration) -> io::Result<Instant> {
         .checked_add(duration)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid time window"))
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn discards_reply_queued_before_sequence_reuse() {
+    let local = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
+    let peer = UdpSocket::bind(local).await.unwrap();
+    let SocketAddr::V4(address) = peer.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).unwrap();
+    let mut client = Client::bind(local, [2; 6], &key).unwrap();
+    let seq = (client.counter + 1) % 1000;
+    let mac = Some([4; 6]);
+    let mut reply = wire::request(mac, client.host, seq, &[], 0, false).unwrap();
+    reply[1] = 2;
+    wire::apply_static(&key, &mut reply).unwrap();
+    peer.send_to(&reply, client.socket.local_addr().unwrap())
+        .await
+        .unwrap();
+
+    // A completed UDP send does not guarantee delivery, even on loopback.
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut head = [0; 64];
+    timeout_at(end, client.socket.peek_from(&mut head))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        client.send(address, mac, &[], 0, false, end).await.unwrap(),
+        seq
+    );
+    assert_eq!(
+        client.drain.peek_from(&mut head).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
