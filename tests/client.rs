@@ -111,6 +111,33 @@ async fn discovery_delivers_multiple_switches_and_skips_incomplete_replies() {
 }
 
 #[tokio::test]
+async fn rediscovery_waits_for_the_requested_mac_and_accepts_duplicate_replies() {
+    let peer = Peer::new().await;
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let window = Duration::from_millis(250);
+    let (result, ()) = tokio::join!(
+        client.rediscover(peer.device.address, SWITCH, window),
+        async {
+            let (addr, mut reply) = peer.request(true).await;
+            reply[7] = 3;
+            peer.reply(addr, &reply).await;
+            reply[7] = SWITCH[5];
+            peer.reply(addr, &reply).await;
+            peer.reply(addr, &reply).await;
+        }
+    );
+    assert_eq!(result.unwrap(), peer.device);
+    let (result, ()) = tokio::join!(
+        client.rediscover(peer.device.address, [4; 6], window),
+        async {
+            let (addr, reply) = peer.request(true).await;
+            peer.reply(addr, &reply).await;
+        }
+    );
+    assert!(matches!(result, Err(Error::Timeout)));
+}
+
+#[tokio::test]
 async fn cancelled_read_and_foreign_replies_cannot_answer_next_request() {
     let peer = Peer::new().await;
     let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();

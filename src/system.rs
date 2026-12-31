@@ -325,6 +325,15 @@ impl Change {
         self.read.record()
     }
 
+    /// Verify a fresh address read at a rediscovered endpoint. Require the
+    /// reported address to agree with the UDP source, even when using DHCP.
+    pub fn matches_at(&self, source: Ipv4Addr, reply: &ReadReply<'_>) -> Result<bool, DecodeError> {
+        if self.device.is_none() || !self.matches(reply)? {
+            return Ok(false);
+        }
+        Ok(current(reply, 4).is_ok_and(|row| row.value == source.octets()))
+    }
+
     /// The caller must match the reply to the intended switch. A DHCP lease
     /// can differ from the previously reported address, mask and gateway.
     pub fn matches(&self, reply: &ReadReply<'_>) -> Result<bool, DecodeError> {

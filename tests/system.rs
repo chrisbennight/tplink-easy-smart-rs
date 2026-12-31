@@ -188,6 +188,15 @@ fn dhcp_profiles_preserve_different_fields() {
     }
     let after = reply(vec![dhcp, lease, MASK, GW, VLAN]);
     assert!(change.matches(&after).unwrap());
+    assert!(change.matches_at([192, 0, 2, 81].into(), &after).unwrap());
+    assert!(!change.matches_at([192, 0, 2, 17].into(), &after).unwrap());
+    let mut unrelated = reply(after.records.clone());
+    unrelated.switch_mac[5] = 99;
+    assert!(
+        !change
+            .matches_at([192, 0, 2, 81].into(), &unrelated)
+            .unwrap()
+    );
     assert!(!information.matches(&after).unwrap());
     assert!(
         information

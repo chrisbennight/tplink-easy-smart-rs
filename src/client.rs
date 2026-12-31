@@ -52,6 +52,8 @@ pub enum Error {
     /// This session still has a change with an unknown outcome.
     PendingChange,
     VerificationMismatch,
+    /// More than one UDP endpoint responded with the requested switch MAC.
+    AmbiguousDevice,
 }
 
 impl Error {
@@ -78,6 +80,7 @@ impl fmt::Display for Error {
             Self::VerificationMismatch => {
                 f.write_str("readback differs from the requested settings")
             }
+            Self::AmbiguousDevice => f.write_str("multiple endpoints reported the switch MAC"),
             Self::Timeout => f.write_str("ESCP request timed out"),
         }
     }
@@ -143,6 +146,51 @@ impl<'a> Client<'a> {
             receive(packet);
         }
         Ok(())
+    }
+
+    /// Locate a previous switch after an address or management VLAN change.
+    /// Wait for the full discovery window to detect conflicting endpoints.
+    /// This sends no SET. Verify the returned device with a fresh read.
+    ///
+    /// For a switch that accepts reads without a session, inspect the result
+    /// of a previous change without sending it again.
+    ///
+    /// ```
+    /// use std::{net::SocketAddrV4, time::Duration};
+    /// use tplink_easy_smart::{client::{Client, Device, Error}, system::Change};
+    ///
+    /// async fn inspect(client: &mut Client<'_>, previous: Device,
+    ///     broadcast: SocketAddrV4, desired: &Change) -> Result<Device, Error> {
+    ///     let wait = Duration::from_secs(2);
+    ///     let device = client.rediscover(broadcast, previous.mac, wait).await?;
+    ///     let packet = client.read(device, &[desired.selector()], wait).await?;
+    ///     let reply = packet.reply().map_err(Error::Reply)?;
+    ///     if desired.matches_at(*device.address.ip(), &reply).map_err(Error::Reply)? {
+    ///         Ok(device)
+    ///     } else {
+    ///         Err(Error::VerificationMismatch)
+    ///     }
+    /// }
+    /// ```
+    pub async fn rediscover(
+        &mut self,
+        broadcast: SocketAddrV4,
+        mac: [u8; 6],
+        window: Duration,
+    ) -> Result<Device, Error> {
+        let mut found = None;
+        let mut ambiguous = false;
+        self.discover(broadcast, window, |packet| {
+            if packet.device.mac == mac {
+                ambiguous |= found.is_some_and(|previous| previous != packet.device);
+                found = Some(packet.device);
+            }
+        })
+        .await?;
+        if ambiguous {
+            return Err(Error::AmbiguousDevice);
+        }
+        found.ok_or(Error::Timeout)
     }
 
     /// Send one GET on a device accepting the static envelope. A device may
