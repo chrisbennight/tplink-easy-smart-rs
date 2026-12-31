@@ -3,8 +3,8 @@ mod vlan;
 pub use traffic::{QosMode, Storm};
 pub use vlan::Management;
 
-use super::Query;
-use crate::{DecodeError, ReadReply, Record};
+use super::{Query, Switching};
+use crate::{DecodeError, ReadReply, Reading, Record};
 use std::fmt;
 
 /// Port settings that can be requested. Link down is a reported state only.
@@ -26,6 +26,8 @@ pub enum ChangeError {
     ForcedFlowControl,
     InvalidGroup,
     SingleMember,
+    TooManyMembers,
+    MirrorConflict,
     MissingSources,
     DestinationIsSource,
     InvalidPriority,
@@ -81,6 +83,47 @@ impl Change {
         ))
     }
 
+    /// For the utility profile, allow two to four members outside the current
+    /// mirror. Supply fresh mirror settings from the target. Removal needs none.
+    pub fn utility_aggregation(
+        group: u8,
+        members: u32,
+        mirror: Option<&ReadReply<'_>>,
+    ) -> Result<Self, ChangeError> {
+        let change = Self::aggregation(group, members)?;
+        if members == 0 {
+            return Ok(change);
+        }
+        if members.count_ones() > 4 {
+            return Err(ChangeError::TooManyMembers);
+        }
+        let reply = mirror.ok_or(ChangeError::IncompleteSnapshot)?;
+        let mut rows = reply
+            .records
+            .iter()
+            .filter(|r| r.kind == Query::Mirror as u16);
+        let Some(row) = rows.next() else {
+            return Err(ChangeError::IncompleteSnapshot);
+        };
+        if rows.next().is_some() {
+            return Err(ChangeError::IncompleteSnapshot);
+        }
+        let occupied = match row.reading().map_err(ChangeError::MalformedRecord)? {
+            Reading::Switching(Switching::Mirror { enabled: 0, .. }) => 0,
+            Reading::Switching(Switching::Mirror {
+                enabled: 1,
+                destination: destination @ 1..=32,
+                ingress,
+                egress,
+            }) => ingress | egress | (1 << (destination - 1)),
+            _ => return Err(ChangeError::IncompleteSnapshot),
+        };
+        if occupied & members != 0 {
+            return Err(ChangeError::MirrorConflict);
+        }
+        Ok(change)
+    }
+
     /// A zero mask removes the group. Port ranges and maximum membership vary by device.
     pub fn aggregation(group: u8, members: u32) -> Result<Self, ChangeError> {
         if group == 0 {
@@ -92,6 +135,48 @@ impl Change {
         let mut value = vec![group];
         value.extend(members.to_be_bytes());
         Ok(Self::single(Query::Aggregation, value))
+    }
+
+    /// For the utility profile, check each source and destination against
+    /// fresh port settings from the target before reserving the destination.
+    pub fn utility_mirror(
+        destination: u8,
+        ingress: u32,
+        egress: u32,
+        ports: &ReadReply<'_>,
+    ) -> Result<Self, ChangeError> {
+        let change = Self::mirror(destination, ingress, egress)?;
+        let required = ingress | egress | (1 << (destination - 1));
+        let mut seen = 0;
+        for row in ports
+            .records
+            .iter()
+            .filter(|r| r.kind == Query::Ports as u16)
+        {
+            let Reading::Switching(Switching::Port {
+                port: port @ 1..=32,
+                group,
+                ..
+            }) = row.reading().map_err(ChangeError::MalformedRecord)?
+            else {
+                return Err(ChangeError::IncompleteSnapshot);
+            };
+            let bit = 1u32 << (port - 1);
+            if required & bit == 0 {
+                continue;
+            }
+            if seen & bit != 0 {
+                return Err(ChangeError::DuplicatePort);
+            }
+            if group != 0 {
+                return Err(ChangeError::MirrorConflict);
+            }
+            seen |= bit;
+        }
+        if seen != required {
+            return Err(ChangeError::IncompleteSnapshot);
+        }
+        Ok(change)
     }
 
     /// Reserve the destination for monitoring. It can lose normal connectivity.

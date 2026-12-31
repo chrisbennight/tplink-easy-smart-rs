@@ -366,3 +366,58 @@ fn ingress_and_storm_limits_cannot_replace_each_other() {
             .unwrap()
     );
 }
+
+#[test]
+fn utility_group_size_and_mirror_checks_are_profile_specific() {
+    // Destination 32, ingress 1 and egress 2.
+    let mirror = reply(&[(0x4100, &[1, 32, 0, 0, 0, 1, 0, 0, 0, 2])]);
+    for mask in [5, 6, 0x80000004] {
+        assert_eq!(
+            Change::utility_aggregation(1, mask, Some(&mirror)).err(),
+            Some(ChangeError::MirrorConflict)
+        );
+    }
+    for mask in [12, 60] {
+        assert!(Change::utility_aggregation(1, mask, Some(&mirror)).is_ok());
+    }
+    assert!(Change::utility_aggregation(1, 0, None).is_ok());
+    assert!(Change::utility_aggregation(1, 12, None).is_err());
+    assert!(Change::utility_aggregation(1, 4, Some(&mirror)).is_err());
+    assert_eq!(
+        Change::utility_aggregation(1, 124, Some(&mirror)).err(),
+        Some(ChangeError::TooManyMembers)
+    );
+    assert!(Change::aggregation(1, 124).is_ok());
+}
+
+#[test]
+fn utility_mirror_requires_each_involved_port_outside_a_group() {
+    let rows = |group| [1, 1, group, 1, 6, 0, 0];
+    let free = rows(0);
+    let member = rows(1);
+    let destination = [32, 1, 0, 1, 6, 0, 0];
+    let check = |table: &ReadReply<'_>| Change::utility_mirror(32, 1, 0, table).err();
+    assert_eq!(
+        check(&reply(&[(0x1000, &free), (0x1000, &destination)])),
+        None
+    );
+    assert_eq!(
+        check(&reply(&[(0x1000, &member), (0x1000, &destination)])),
+        Some(ChangeError::MirrorConflict)
+    );
+    assert_eq!(
+        check(&reply(&[
+            (0x1000, &free),
+            (0x1000, &[32, 1, 1, 1, 6, 0, 0])
+        ])),
+        Some(ChangeError::MirrorConflict)
+    );
+    assert_eq!(
+        check(&reply(&[(0x1000, &free)])),
+        Some(ChangeError::IncompleteSnapshot)
+    );
+    assert_eq!(
+        check(&reply(&[(0x1000, &free), (0x1000, &free)])),
+        Some(ChangeError::DuplicatePort)
+    );
+}
