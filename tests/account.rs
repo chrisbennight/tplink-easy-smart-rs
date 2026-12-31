@@ -15,7 +15,12 @@ fn replacement_uses_the_complete_ordered_bundle_without_copying() {
     assert_eq!(rows.map(|row| row.kind), [0x0200, 0x0201, 0x0202, 0x0203]);
     for (row, field) in rows.iter().zip(&fields) {
         assert!(std::ptr::eq(row.value, field.to_bytes_with_nul()));
-        assert!(!format!("{row:?}").contains(field.to_str().unwrap()));
+        let expected = format!(
+            "Record {{ kind: {}, length: {} }}",
+            row.kind,
+            row.value.len()
+        );
+        assert!(format!("{row:?}") == expected, "unexpected record metadata");
     }
 }
 
