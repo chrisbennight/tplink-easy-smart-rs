@@ -83,6 +83,11 @@ with auto or 1000 Mbps full duplex. It refuses half duplex on an aggregated
 port. Group 1 takes two to four ports from 1–4 and group 2 from 5–8 on
 that profile. Other devices need separate checks.
 
+`Change::update_port` starts from a fresh port row and sends any omitted
+settings back as reported, even if they contain codes the library does not
+recognize. Picking a fixed speed below 1000 without specifying flow control
+turns flow control off.
+
 ### Aggregation and mirror restrictions
 
 For devices following the [utility guide](https://www.tp-link.com/us/document/13823/)
