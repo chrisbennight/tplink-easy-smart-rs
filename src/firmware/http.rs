@@ -196,19 +196,21 @@ pub(super) fn classify(body: &str) -> Result<(), Error> {
     let mut accepted = false;
     let mut ambiguous = login(body);
     for (pos, _) in body.match_indices("tip") {
+        if body[..pos].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$')) {
+            continue;
+        }
         let prefix = body[..pos].trim_end_matches([' ', '\t']);
         let prefix = if prefix.len() < pos {
             prefix.strip_suffix("var").unwrap_or(prefix)
         } else {
             prefix
         };
-        if !prefix
+        // Only a standalone empty assignment can indicate acceptance.
+        // A later failure still matters even inside conditional code.
+        let standalone = prefix
             .trim_end_matches([' ', '\t'])
             .ends_with([';', '>', '\n', '\r', '{'])
-            && !prefix.trim().is_empty()
-        {
-            continue;
-        }
+            || prefix.trim().is_empty();
         let tail = body[pos + 3..].trim_start_matches([' ', '\t']);
         if tail.starts_with(';') {
             continue;
@@ -228,7 +230,7 @@ pub(super) fn classify(body: &str) -> Result<(), Error> {
         if let Some((_, reason)) = errors.iter().find(|(s, _)| *s == value) {
             return Err(Error::Reported(*reason));
         }
-        ambiguous |= accepted || !value.is_empty();
+        ambiguous |= accepted || !standalone || !value.is_empty();
         accepted = true;
     }
     if accepted && !ambiguous {

@@ -174,6 +174,8 @@ pub struct Upgrade<'a> {
     targets: Vec<Target<'a>>,
     outcomes: Vec<Outcome>,
     index: usize,
+    #[cfg(test)]
+    acknowledged: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl<'a> Upgrade<'a> {
@@ -207,6 +209,8 @@ impl<'a> Upgrade<'a> {
             outcomes: vec![Outcome::Ready; targets.len()],
             targets,
             index: 0,
+            #[cfg(test)]
+            acknowledged: Default::default(),
         })
     }
 
@@ -255,6 +259,8 @@ impl<'a> Upgrade<'a> {
                 }
                 return Err(native(err));
             }
+            #[cfg(test)]
+            self.acknowledged.notify_one();
             tokio::time::sleep(DELAY).await;
             if Instant::now() >= end {
                 return Err(Error::Deadline);

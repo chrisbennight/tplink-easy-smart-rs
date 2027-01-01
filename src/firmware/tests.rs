@@ -83,6 +83,10 @@ fn target() -> Target<'static> {
 
 #[test]
 fn response_grammar() {
+    assert_eq!(
+        http::classify(r#"var tip = ""; if (true) tip="Failed to erase/write flash memory!";"#),
+        Err(Error::Reported(Failure::Flash))
+    );
     for body in [r#"var tip = "";"#, r#"<script>tip="";</script>"#] {
         assert_eq!(http::classify(body), Ok(()))
     }
@@ -101,6 +105,8 @@ fn response_grammar() {
         r#"tip="";tip="";"#,
         r#"tip="";<form action="logon.cgi">"#,
         r#"other_tip="";"#,
+        r#"if (true) tip="";"#,
+        r#"tip=""; if (true) tip="unknown";"#,
         r#"tip="unknown";"#,
         r#"tip="unfinished"#,
     ] {
@@ -424,9 +430,10 @@ async fn cancellation_after_ack_never_schedules_an_upload() {
         let mut plan=Upgrade::single(fixture(),target()).unwrap();
         plan.targets[0].device=peer.device;
         let mut session=peer.login(&mut client).await;
+        let acknowledged=plan.acknowledged.clone();
         tokio::select! {
           _=plan.upload_next(&mut client,&mut session,peer.web(),WAIT)=>panic!("unexpected completion"),
-          _=peer.prepare(0)=>{}
+          _=async {peer.prepare(0).await; acknowledged.notified().await}=>{}
         }
         assert!(session.pending_change());
         assert_eq!(plan.outcomes(), [Outcome::Unconfirmed]);

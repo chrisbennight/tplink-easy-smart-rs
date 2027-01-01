@@ -19,4 +19,4 @@ rc4 = { version = "0.2", features = ["zeroize"] }
 tokio = { version = "1", features = ["net", "time", "macros"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-util", "macros", "rt"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync"] }
