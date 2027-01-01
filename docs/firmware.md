@@ -4,6 +4,9 @@ Experimental, tested with isolated loopback peers only. No hardware upgrade,
 session coexistence or recovery has been verified. Start with
 `cargo test --lib firmware` for the simulated transfer and
 `cargo test --doc firmware` for the [API example](../src/firmware.rs).
+The test calls `Client::rediscover` before logging in again. Linux CI moves
+the peer to a different loopback IPv4 address. Platforms without a second
+loopback address exercise rediscovery at the original address.
 
 ## Supported profile
 

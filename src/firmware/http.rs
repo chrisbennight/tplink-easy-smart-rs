@@ -144,13 +144,43 @@ fn login(body: &str) -> bool {
 // Only accept the generated information object. Static HTML contains
 // unrelated placeholder model and build values.
 pub(super) fn identity(body: &str, mac: &str, running: &str) -> bool {
-    let Some((_, tail)) = body.split_once("var info_ds") else {
+    let Some((prefix, tail)) = body.split_once("var info_ds") else {
         return false;
     };
-    if tail.contains("var info_ds") || login(body) {
+    let before = prefix.to_ascii_lowercase();
+    // The consumer reads the generated script. Ignore unrelated tags,
+    // comments and inactive copies without evaluating any page code.
+    let Some((_, script)) = before.rsplit_once("<script") else {
+        return false;
+    };
+    let Some((_, code)) = script.split_once('>') else {
+        return false;
+    };
+    let inactive = [
+        ("<!--", "-->"),
+        ("/*", "*/"),
+        ("<template", "</template>"),
+        ("<textarea", "</textarea>"),
+        ("<noscript", "</noscript>"),
+    ];
+    if inactive.iter().any(|(open, close)| {
+        before
+            .rsplit_once(open)
+            .is_some_and(|(_, rest)| !rest.contains(close))
+    }) || code.contains("</script>")
+        || code
+            .rsplit('\n')
+            .next()
+            .is_some_and(|line| line.contains("//"))
+        || tail.contains("var info_ds")
+        || login(body)
+    {
         return false;
     }
-    let Some(data) = tail
+    let Some(end) = tail.to_ascii_lowercase().find("</script>") else {
+        return false;
+    };
+    let Some(data) = tail[..end]
         .trim_start()
         .strip_prefix('=')
         .and_then(|v| v.trim_start().strip_prefix('{'))

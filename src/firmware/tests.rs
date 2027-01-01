@@ -201,11 +201,47 @@ impl Peer {
         session.unwrap()
     }
 
+    async fn rediscover(&mut self, client: &mut Client<'_>) {
+        // Linux routes the whole 127/8 range to loopback. Other platforms
+        // may require explicit aliases, so exercise discovery in place there.
+        let previous = self.device;
+        let moved = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 3), previous.address.port());
+        let destination = match UdpSocket::bind(moved).await {
+            Ok(socket) => {
+                self.udp = socket;
+                moved
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrNotAvailable
+                    && !cfg!(target_os = "linux") =>
+            {
+                previous.address
+            }
+            Err(e) => panic!("loopback peer unavailable: {e}"),
+        };
+        let (result, ()) = tokio::join!(
+            client.rediscover(destination, previous.mac, Duration::from_millis(150)),
+            async {
+                let mut p = [0u8; 36];
+                let (n, source) = self.udp.recv_from(&mut p).await.unwrap();
+                assert_eq!(n, 36);
+                crate::wire::apply_static(&self.key, &mut p).unwrap();
+                assert_eq!(p[1], 0);
+                p[1] = 2;
+                p[2..8].copy_from_slice(&previous.mac);
+                crate::wire::apply_static(&self.key, &mut p).unwrap();
+                self.udp.send_to(&p, source).await.unwrap();
+            }
+        );
+        self.device = result.unwrap();
+        assert_eq!(self.device.address, destination);
+    }
+
     async fn information(&self, build: &str) {
         let mut data = Vec::new();
         for (kind, bytes) in [
             (3u16, MAC.as_slice()),
-            (4, &[127, 0, 0, 1]),
+            (4, &self.device.address.ip().octets()),
             (5, &[255, 0, 0, 0]),
             (7, build.as_bytes()),
             (8, HARDWARE.as_bytes()),
@@ -220,7 +256,7 @@ impl Peer {
     async fn prepare(&self, ack: i32) {
         self.information(OLD).await;
         let info = format!(
-            r#"var info_ds = {{ macStr:["02-00-00-00-00-02"],hardwareStr:["{HARDWARE}"],firmwareStr:["{OLD}"] }}"#
+            r#"<script>var info_ds = {{ macStr:["02-00-00-00-00-02"],hardwareStr:["{HARDWARE}"],firmwareStr:["{OLD}"] }};</script>"#
         );
         self.http(false, 200, &info).await;
         self.step(3, false, Some(0x901), &[], 0).await;
@@ -280,7 +316,8 @@ impl Peer {
 async fn scenario(status: u16, ack: i32, response: &str, expected: Outcome) {
     let mut peer = Peer::new().await;
     peer.wrong_host = status == 1;
-    let mut client = Client::bind(LOCAL, [2, 0, 0, 0, 0, 1], &peer.key).unwrap();
+    let key = peer.key;
+    let mut client = Client::bind(LOCAL, [2, 0, 0, 0, 0, 1], &key).unwrap();
     let mut second = target();
     second.device.address.set_ip(Ipv4Addr::new(127, 0, 0, 2));
     second.device.mac[5] = 3;
@@ -323,12 +360,8 @@ async fn scenario(status: u16, ack: i32, response: &str, expected: Outcome) {
     );
     assert!(session.pending_change());
     if expected == Outcome::AwaitingVerification || status == 0 {
-        // Simulate an earlier address in the ledger. The new read and
-        // authentication must use the rediscovered endpoint.
-        plan.targets[0]
-            .device
-            .address
-            .set_ip(Ipv4Addr::new(127, 0, 0, 3));
+        drop(session);
+        peer.rediscover(&mut client).await;
         let mut other = Peer::new().await;
         other.device.mac[5] = 4;
         let mut other_client = Client::bind(LOCAL, [2, 0, 0, 0, 0, 1], &other.key).unwrap();
@@ -389,6 +422,29 @@ hardwareStr:[
     );
     let mac = "02-00-00-00-00-02";
     assert!(http::identity(&info, mac, OLD));
+    let variant = info
+        .replace(
+            "<script>",
+            "<SCRIPT type='text/javascript'>\nvar previous=1;\n",
+        )
+        .replace("</script>", "</SCRIPT>");
+    assert!(http::identity(&variant, mac, OLD));
+    assert!(!http::identity(
+        &info.replace("<script>", "<script>//"),
+        mac,
+        OLD
+    ));
+    assert!(!http::identity(&format!("<!-- {info} -->"), mac, OLD));
+    assert!(!http::identity(
+        &format!("<template>{info}</template>"),
+        mac,
+        OLD
+    ));
+    assert!(!http::identity(
+        &info.replace("<script>", "<script>/*"),
+        mac,
+        OLD
+    ));
     assert!(!http::identity(&info, mac, NEW));
     assert!(!http::identity(&info, "02-00-00-00-00-03", OLD));
     assert!(!http::identity(
