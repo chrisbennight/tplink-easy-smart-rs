@@ -1,0 +1,20 @@
+License texts of the Rust packages compiled into the tplink-easy-smart wheels,
+including the macro packages that generate code in them. Where a package offers
+a choice that includes MIT, MIT applies. To update this file, run this in python/:
+cargo about generate --locked --fail about.hbs -o THIRD-PARTY-RUST.txt
+
+--------------------------------------------------------------------------------
+
+{{#each licenses}}
+{{{name}}} ({{id}})
+
+Used by:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+--------------------------------------------------------------------------------
+
+{{/each}}

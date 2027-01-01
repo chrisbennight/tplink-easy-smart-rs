@@ -18,19 +18,36 @@ jobs:
         include:
           - policy: musllinux_1_2
             python: python:3.14-alpine
+            libc: musl
+            # Link LLVM's libunwind instead of bundling GCC's libgcc_s.
+            zig: --zig
           - policy: manylinux_2_28
             python: python:3.14-slim
+            libc: gnu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Add the Rust standard library notices
+        run: >
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+          python/THIRD-PARTY-RUST-STD.html
+      - name: Install Zig and add the licenses of the code it links in
+        if: matrix.zig
+        run: |
+          python3 -m pip install ziglang==0.17.1
+          zig=$(python3 -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))')
+          cp "$zig/LICENSE" python/LICENSE-ZIG.txt
+          cp "$zig/lib/libunwind/LICENSE.TXT" python/LICENSE-LLVM.txt
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.17.3
+          # Zig builds run on the host and ignore the container.
+          target: ${{ matrix.arch }}-unknown-linux-${{ matrix.libc }}
           container: quay.io/pypa/${{ matrix.policy }}_${{ matrix.arch }}
           manylinux: ${{ matrix.policy }}
           working-directory: python
-          args: --release --locked --strip --out dist
+          args: --release --locked --strip ${{ matrix.zig }} --out dist
       - name: Install the wheel and run the tests
         run: >
           docker run --rm -v "$PWD/python:/io:ro" ${{ matrix.python }}
