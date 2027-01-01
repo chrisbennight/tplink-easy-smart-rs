@@ -175,6 +175,8 @@ For PoE, error handling, and details on how calls behave, see the [Python guide]
 | Protected, with a token | `Session::login_protected` | `session="token"` |
 | Protected, without a token | `TokenlessReader::open` | `session="tokenless"` |
 
+Using either protected type requires an offer format to define the layout of the key exchange message. In Rust, pass an `OfferFormat` into `NativeProtection::new`; in Python, set `offer` to `"go-short"`, `"fixed-short"`, or `"fixed-long"`. See the [format table](https://github.com/chrisbennight/tplink-easy-smart-rs/blob/main/docs/transport.md#native-provider) to find out which project each option comes from.
+
 ## Status
 
 Direct reads over a static session have worked on a physical TL-SG1428PE (hardware 3.0, firmware 1.0.0 Build 20221012 Rel.50168). As far as we know, discovery by broadcast, setting changes, and the protected sessions have not been confirmed on a physical switch. Those parts are tested against simulated switches and follow TP-Link's utility and other open-source clients. Firmware transfers are experimental. [Issue #1](https://github.com/chrisbennight/tplink-easy-smart-rs/issues/1) tracks hardware coverage, and results from other models are welcome there.
