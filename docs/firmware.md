@@ -8,30 +8,32 @@ The test calls `Client::rediscover` before logging in again. Linux CI moves
 the peer to a different loopback IPv4 address. Platforms without a second
 loopback address exercise rediscovery at the original address.
 
-## Supported profile
+## Supported profiles
 
-The [Easy Smart Configuration Utility 1.3.20.0](https://static.tp-link.com/upload/software/2025/202504/20250408/Easy%20Smart%20Configuration%20Utility%20v1.3.20.0.exe.zip)
-single and batch controllers select the same route for TL-SG1428PE(UN) V3.
-The inspected images contain the corresponding web form. This evidence
-establishes an expected exchange. It cannot confirm a particular live response.
+The [firmware profile reference](firmware-profiles.md) covers all hardware
+labels in utility 1.3.20.0. It separates controller choices from observed
+files, receiver behavior and unresolved compatibility. Run
+`cargo run --locked --example firmware` to list them without networking.
 
 | Operation | Library support | Limits |
 |---|---|---|
-| Single | `Upgrade::single` | One file and exact hardware label `TL-SG1428PE 3.0` |
+| Single | `Upgrade::single` | One trusted file matching the exact hardware label |
 | Batch | `Upgrade::batch` | Same file, declared hardware checked for all targets, unique MACs and IPv4 addresses. Advance only after each target verifies. |
-| Authorization | Caller supplies [native token session](transport.md) and `WebSession` | Static or protected token profile as independently established for the running build. Tokenless sessions refused. |
+| Authorization | Caller supplies a [native session](transport.md) and `WebSession` | Choose the appropriate profile for the running build. Tokenless is limited to TL-SG108E 6.0. |
 | Preparation | Empty 0600 in authenticated SET | No standalone preparation. No file bytes in UDP. |
 | Transfer | One fixed-length multipart POST | No resume, redirects, alternate routes, progress polling or automatic retry |
 | Verification | New authenticated read by MAC and full build after reboot | Same-build reinstallation cannot be proved. Recovery is manual. |
 
-The older TL-SG1016DE and TL-SG1024DE V1/V2 path `/fupgrade.cgi`, the
-20-byte image layout and other hardware are unsupported. The utility even
-uses different validators for single and batch TL-SG1210MPE upgrades.
-Do not infer compatibility from a shared URL.
+`Image::validate` uses the single-switch validator. Use
+`Image::validate_for(Workflow::Batch, ...)` for batch plans, including
+one-row batches. On TL-SG1210MPE the utility selects 20 bytes for single
+and 16 bytes for batch. The plan checks the chosen format again before
+accepting any targets. Different labels cannot share one batch even if
+their tags coincide.
 
 ## Files and release metadata
 
-Follow the [vendor guide](https://static.tp-link.com/upload/manual/2025/202510/20251023/1910013735_Easy%20Smart%20Configuration%20Utility_UG_1022.pdf)
+For example, on TL-SG1428PE(UN) V3 follow the [vendor guide](https://static.tp-link.com/upload/manual/2025/202510/20251023/1910013735_Easy%20Smart%20Configuration%20Utility_UG_1022.pdf)
 and [regional release instructions](https://www.tp-link.com/us/support/download/tl-sg1428pe/v3/).
 Confirm exact hardware, region, allowed upgrade path and vendor integrity
 checks independently. Supply trusted `Release` metadata including the SHA-256
@@ -55,11 +57,19 @@ Release notes mentioning V3.6 do not establish this mapping for V3.6.
 
 `Image::validate` borrows immutable bytes and checks the complete digest,
 full build syntax, simple ASCII basename ending in lowercase `.bin` (63 bytes
-maximum) and 16-byte layout. At offset 4 the big-endian payload length must
-equal file length minus 16 and be in 1 through 1015808. Bytes 12 through 15
-must be hex `28 50 45 03`. Byte 8 must have bits 0 and 2 set. The utility
-tests bit 2 conditionally on the discovery character set. We require both
-observed flags because the selector is unknown. Never edit an image to pass.
+maximum) and the [selected layout](firmware-profiles.md#validation).
+Never edit an image to pass. For example, to repeat the offline check for
+the extracted TL-SG116E V1 application using its measured digest, run
+
+```sh
+cargo run --locked --example firmware -- single 'TL-SG116E 1.0' \
+  '1.0.0 Build 20180523 Rel.52122' \
+  ace50c984970610d72ecd3849685b0793f00720631c1ee44650ec66c8a8b99b1 \
+  < 'TL-SG116Ev1_en_1.0.0_[20180523-rel52122]_up.bin'
+```
+
+The [offline example](../examples/firmware.rs) uses `upgrade.bin` as
+the upload name. It checks file data only. No switch is contacted.
 
 ## Operator workflow
 
@@ -80,7 +90,7 @@ observed flags because the selector is unknown. Never edit an image to pass.
    45 seconds for `upload_next`. The library checks native identity, address,
    subnet and build, then requests `/SystemInfoRpm.htm` on TCP 80 from the
    same local IP. The probe checks access and identity. It cannot prove the
-   cookie will survive preparation. The October image references
+   cookie will survive preparation. The 20221012 V3 image references
    `info_ds.macStr`, `hardwareStr` and `firmwareStr`. Its static HTML includes
    unrelated placeholder values. We accept an object of unique field names
    with one double-quoted string in each array, exact build spacing and hyphen
@@ -88,11 +98,13 @@ observed flags because the selector is unknown. Never edit an image to pass.
    preflight. The probe reads data only and never executes scripts.
    The [integration fixture](https://github.com/Aohzan/hass-tplink-easysmartswitch/blob/d7727ea43676941f3f6d25892d10652b618ff141/tests/test_tplink.py)
    illustrates the colon form on a different model. Live V3 formatting is unconfirmed.
+   [Legacy devices](firmware-profiles.md#legacy-migration-and-identity)
+   require a different web identity check.
 5. The library requires a zero-status operation 4 acknowledgement from the
    expected endpoint matching sequence and both MACs. This includes a
    conservative host echo requirement. It waits 15 seconds as in the sender,
    reserving another 30 seconds for upload. It sends one
-   `/httpupg.cgi?cmd=fw_upgrade` POST with the complete unchanged binary in
+   POST to the profile’s fixed path with the complete unchanged binary in
    the `firmware` part. Utility progress uses local timers. Keep power on.
 6. Inspect `outcomes()` in target order even after cancellation. Retain the
    plan and record the attempt across process restarts. Recreating the plan
@@ -114,3 +126,13 @@ or uncertain transfers. A different address is acceptable. A mismatched
 identity or build cannot advance the batch. If access does not return, follow
 vendor recovery guidance for the exact revision. Never automatically reset,
 power-cycle, reflash or downgrade.
+
+### Tokenless verification
+
+On [TL-SG108E 6.0](transport.md#tokenless-profile), a tokenless read proves
+access to the protected channel only. Attach credentials before submission.
+The web probe is mandatory. The 0600 SET includes the credentials and
+requires the matched acknowledgement before upload. After reboot, supply
+a fresh native session and new host-bound web session to `verify_with_web`.
+Both identities and the intended build must match. Plain `verify` rejects
+tokenless sessions. No automatic session clear or fallback occurs.

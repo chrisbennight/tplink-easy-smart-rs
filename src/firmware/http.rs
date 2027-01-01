@@ -1,4 +1,4 @@
-use super::{Device, Error, Failure, HARDWARE, Image, Ipv4Addr};
+use super::{Device, Error, Failure, Format, Image, Ipv4Addr, Profile, Target};
 use http_body_util::{BodyExt, Full};
 use hyper::{
     Request,
@@ -54,7 +54,7 @@ impl WebSession {
             return Err(Error::Image);
         }
         let body = multipart(image, &boundary);
-        self.request("/httpupg.cgi?cmd=fw_upgrade")
+        self.request(image.profile.path())
             .method("POST")
             .header(
                 CONTENT_TYPE,
@@ -65,14 +65,20 @@ impl WebSession {
             .map_err(|_| Error::Http)
     }
 
-    pub(super) async fn probe(&self, local: Ipv4Addr, running: &str) -> Result<(), Error> {
+    pub(super) async fn probe(&self, local: Ipv4Addr, target: Target<'_>) -> Result<(), Error> {
         let req = self
             .request("/SystemInfoRpm.htm")
             .body(Full::default())
             .map_err(|_| Error::Http)?;
         let body = self.exchange(local, req).await?;
         let mac = self.device.mac.map(|v| format!("{v:02X}")).join("-");
-        if !identity(&body, &mac, running) {
+        let profile = Profile::lookup(target.hardware).ok_or(Error::Target)?;
+        let matches = if profile.single == Format::Legacy {
+            legacy_identity(&body, &mac, target)
+        } else {
+            identity(&body, &mac, target.hardware, target.running)
+        };
+        if !matches {
             return Err(Error::WebSession);
         }
         Ok(())
@@ -226,13 +232,47 @@ fn information(body: &str) -> Option<std::collections::HashMap<&str, &str>> {
     }
 }
 
-pub(super) fn identity(body: &str, mac: &str, running: &str) -> bool {
+// The legacy SystemInfoRpm template contains empty display spans. Require
+// actual values in all three. Blank templates never establish web access.
+pub(super) fn legacy_identity(body: &str, mac: &str, target: Target<'_>) -> bool {
+    let Some((_, content)) = body.split_once("<body>") else {
+        return false;
+    };
+    let Some((_, table)) = content.split_once(r#"<table class="BORDER" width="400">"#) else {
+        return false;
+    };
+    let Some((table, _)) = table.split_once("</table>") else {
+        return false;
+    };
+    let markup = content.to_ascii_lowercase();
+    if login(body)
+        || ["<!--", "<template", "<textarea", "<noscript", "<script"]
+            .iter()
+            .any(|part| markup.contains(part))
+    {
+        return false;
+    }
+    let span = |name: &str| {
+        let marker = format!(r#"<span class="NORMAL" id="{name}">"#);
+        let (_, rest) = table.split_once(&marker)?;
+        if body.matches(name).count() != 1 {
+            return None;
+        }
+        Some(rest.split_once("</span>")?.0.trim())
+    };
+    span("sp_macaddress").is_some_and(|s| {
+        s.eq_ignore_ascii_case(mac) || s.eq_ignore_ascii_case(&mac.replace('-', ":"))
+    }) && span("sp_firewareversion") == Some(target.running)
+        && span("sp_hardwareversion") == Some(target.hardware)
+}
+
+pub(super) fn identity(body: &str, mac: &str, hardware: &str, running: &str) -> bool {
     let Some(fields) = information(body) else {
         return false;
     };
     fields.get("macStr").is_some_and(|s| {
         s.eq_ignore_ascii_case(mac) || s.eq_ignore_ascii_case(&mac.replace('-', ":"))
-    }) && fields.get("hardwareStr") == Some(&HARDWARE)
+    }) && fields.get("hardwareStr") == Some(&hardware)
         && fields.get("firmwareStr") == Some(&running)
 }
 

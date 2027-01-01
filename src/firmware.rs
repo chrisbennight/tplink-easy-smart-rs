@@ -1,4 +1,4 @@
-//! Single and serial firmware transfers for TL-SG1428PE(UN) V3.
+//! Single and serial firmware transfers for the listed Easy Smart hardware revisions.
 //!
 //! Experimental. Use only on isolated, authorized equipment. See the
 //! [operation guide](https://github.com/chrisbennight/tplink-easy-smart-rs/blob/main/docs/firmware.md).
@@ -14,7 +14,7 @@
 //!
 //! fn plan<'a>(file: &'a [u8], trusted: Release<'a>, approved: Vec<Target<'a>>)
 //!     -> Result<Upgrade<'a>, Error> {
-//!     let image = Image::validate(trusted, "upgrade.bin", file)?;
+//!     let image = Image::validate_for(Workflow::Batch, trusted, "upgrade.bin", file)?;
 //!     Upgrade::batch(image, approved)
 //! }
 //!
@@ -29,7 +29,7 @@
 //! }
 //! ```
 use crate::{
-    Reading,
+    ReadReply, Reading,
     client::{Client, Device, Session},
     system::{Query, System},
 };
@@ -38,13 +38,15 @@ use std::{net::Ipv4Addr, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 mod http;
+mod profiles;
 pub use http::WebSession;
+pub use profiles::{Format, PROFILES, Profile, Workflow};
 #[cfg(test)]
 mod tests;
 
 // Keep a connection and a response window beyond the sender's initial wait.
 const UPLOAD_WINDOW: Duration = Duration::from_secs(30);
-const HARDWARE: &str = "TL-SG1428PE 3.0";
+
 #[cfg(not(test))]
 const DELAY: Duration = Duration::from_secs(15);
 #[cfg(test)]
@@ -62,10 +64,12 @@ pub struct Release<'a> {
 pub struct Image<'a> {
     bytes: &'a [u8],
     name: &'a str,
+    profile: &'static Profile,
+    format: Format,
     build: &'a str,
 }
 
-fn full_build(s: &str) -> bool {
+fn full_build(s: &str, profile: &Profile) -> bool {
     let Some((version, rest)) = s.split_once(" Build ") else {
         return false;
     };
@@ -73,34 +77,56 @@ fn full_build(s: &str) -> bool {
         return false;
     };
     let numeric = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    if profile.single == Format::Legacy && profile.hardware.ends_with(" 1.0") {
+        // The V1 guide requires browser migration before this build.
+        let date = if date.len() == 6 {
+            format!("20{date}")
+        } else {
+            date.to_owned()
+        };
+        if date.as_str() < "20131023" {
+            return false;
+        }
+    }
     version.split('.').count() == 3
         && version.split('.').all(numeric)
         && numeric(date)
-        && date.len() == 8
+        && (date.len() == 8 || profile.single == Format::Legacy && date.len() == 6)
         && numeric(release)
 }
 
 impl<'a> Image<'a> {
-    /// Check the 16-byte V3 layout and digest. Require both observed
-    /// compatibility flags because the device character set is unknown.
+    /// Check the single-switch layout and whole-file digest. This also
+    /// works for a batch when both controllers expect the same layout.
     pub fn validate(release: Release<'a>, name: &'a str, bytes: &'a [u8]) -> Result<Self, Error> {
-        if release.hardware != HARDWARE
-            || !full_build(release.build)
+        Self::validate_for(Workflow::Single, release, name, bytes)
+    }
+
+    /// Use the controller associated with the intended transfer. Optional
+    /// device-dependent flags are checked at submission against discovery.
+    pub fn validate_for(
+        workflow: Workflow,
+        release: Release<'a>,
+        name: &'a str,
+        bytes: &'a [u8],
+    ) -> Result<Self, Error> {
+        let profile = Profile::lookup(release.hardware).ok_or(Error::Image)?;
+        let format = profile.format(workflow);
+        if !full_build(release.build, profile)
             || name.len() > 63
             || name.len() <= 4
             || !name.ends_with(".bin")
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b" _-.()[]".contains(&b))
-            || !(17..=1_015_824).contains(&bytes.len())
-            || bytes[4..8] != ((bytes.len() - 16) as u32).to_be_bytes()
-            || bytes[8] & 5 != 5
-            || bytes[12..16] != [0x28, 0x50, 0x45, 3]
             || Sha256::digest(bytes)[..] != release.sha256
         {
             return Err(Error::Image);
         }
+        profile.validate(format, bytes)?;
         Ok(Self {
+            profile,
+            format,
             bytes,
             name,
             build: release.build,
@@ -180,10 +206,17 @@ pub struct Upgrade<'a> {
 
 impl<'a> Upgrade<'a> {
     pub fn single(image: Image<'a>, target: Target<'a>) -> Result<Self, Error> {
-        Self::batch(image, vec![target])
+        Self::plan(Workflow::Single, image, vec![target])
     }
 
     pub fn batch(image: Image<'a>, targets: Vec<Target<'a>>) -> Result<Self, Error> {
+        Self::plan(Workflow::Batch, image, targets)
+    }
+
+    fn plan(workflow: Workflow, image: Image<'a>, targets: Vec<Target<'a>>) -> Result<Self, Error> {
+        if image.profile.format(workflow) != image.format {
+            return Err(Error::Image);
+        }
         let mut macs = std::collections::HashSet::new();
         let mut ips = std::collections::HashSet::new();
         if targets.is_empty()
@@ -196,8 +229,8 @@ impl<'a> Upgrade<'a> {
                     || ip.is_unspecified()
                     || ip.is_multicast()
                     || ip.is_broadcast()
-                    || t.hardware != HARDWARE
-                    || !full_build(t.running)
+                    || t.hardware != image.profile.hardware
+                    || !full_build(t.running, image.profile)
                     || !macs.insert(d.mac)
                     || !ips.insert(ip)
             })
@@ -232,7 +265,10 @@ impl<'a> Upgrade<'a> {
         }
         let target = self.targets[self.index];
         if web.device != target.device
-            || target.device != session.firmware_device().map_err(|_| Error::State)?
+            || target.device
+                != session
+                    .firmware_device(target.hardware)
+                    .map_err(|_| Error::State)?
         {
             return Err(Error::Target);
         }
@@ -246,14 +282,18 @@ impl<'a> Upgrade<'a> {
         timeout_at(end, async {
             let local = client.firmware_interface().map_err(|_| Error::Target)?;
             let upload = web.multipart(&self.image)?;
-            check(client, session, target, local, timeout).await?;
-            web.probe(local, target.running).await?;
+            let mask = check(client, session, target, local, timeout).await?;
+            self.image.check_flags(client, target, local, mask).await?;
+            web.probe(local, target).await?;
             if Instant::now() >= prepare_by {
                 return Err(Error::Deadline);
             }
             let outcome = &mut self.outcomes[self.index];
             *outcome = Outcome::Unconfirmed;
-            if let Err(err) = session.prepare_firmware(client, prepare_by).await {
+            if let Err(err) = session
+                .prepare_firmware(client, target.hardware, prepare_by)
+                .await
+            {
                 if !session.pending_change() {
                     *outcome = Outcome::Ready;
                 }
@@ -290,6 +330,28 @@ impl<'a> Upgrade<'a> {
         session: &mut Session<'_>,
         timeout: Duration,
     ) -> Result<(), Error> {
+        self.verify_inner(client, session, None, timeout).await
+    }
+
+    /// A tokenless protected read does not prove account access. Supply a
+    /// newly authorized web session as well for that profile.
+    pub async fn verify_with_web(
+        &mut self,
+        client: &mut Client<'_>,
+        session: &mut Session<'_>,
+        web: WebSession,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        self.verify_inner(client, session, Some(web), timeout).await
+    }
+
+    async fn verify_inner(
+        &mut self,
+        client: &mut Client<'_>,
+        session: &mut Session<'_>,
+        web: Option<WebSession>,
+        timeout: Duration,
+    ) -> Result<(), Error> {
         if !matches!(
             self.outcomes.get(self.index),
             Some(Outcome::Unconfirmed | Outcome::AwaitingVerification)
@@ -297,25 +359,36 @@ impl<'a> Upgrade<'a> {
             return Err(Error::State);
         }
         let previous = self.targets[self.index];
-        let device = session.firmware_device().map_err(|_| Error::State)?;
+        let device = session
+            .firmware_device(previous.hardware)
+            .map_err(|_| Error::State)?;
+        if web.is_none() && !session.firmware_login_confirmed() {
+            return Err(Error::WebSession);
+        }
+        if web.as_ref().is_some_and(|w| w.device != device) {
+            return Err(Error::Target);
+        }
         if device.mac != previous.device.mac
             || device.address.port() != previous.device.address.port()
         {
             return Err(Error::Target);
         }
         let local = client.firmware_interface().map_err(|_| Error::Target)?;
-        check(
-            client,
-            session,
-            Target {
-                device,
-                hardware: previous.hardware,
-                running: self.image.build,
-            },
-            local,
-            timeout,
-        )
-        .await?;
+        let target = Target {
+            device,
+            hardware: previous.hardware,
+            running: self.image.build,
+        };
+        let end = Instant::now().checked_add(timeout).ok_or(Error::Deadline)?;
+        timeout_at(end, async {
+            check(client, session, target, local, timeout).await?;
+            if let Some(web) = web {
+                web.probe(local, target).await?;
+            }
+            Ok::<(), Error>(())
+        })
+        .await
+        .map_err(|_| Error::Deadline)??;
         if self.image.build == previous.running {
             self.outcomes[self.index] = Outcome::Unconfirmed;
             return Err(Error::Unconfirmed);
@@ -332,7 +405,7 @@ async fn check(
     target: Target<'_>,
     local: Ipv4Addr,
     timeout: Duration,
-) -> Result<(), Error> {
+) -> Result<u32, Error> {
     if session.pending_change() {
         return Err(Error::State);
     }
@@ -341,6 +414,10 @@ async fn check(
         .await
         .map_err(native)?;
     let reply = packet.reply().map_err(|_| Error::Native)?;
+    identity(&reply, target, local)
+}
+
+fn identity(reply: &ReadReply<'_>, target: Target<'_>, local: Ipv4Addr) -> Result<u32, Error> {
     let field = |kind| {
         let mut rows = reply.records.iter().filter(|r| r.kind == kind);
         let first = rows.next().ok_or(Error::Target)?;
@@ -360,9 +437,76 @@ async fn check(
         || field(3)? != Reading::System(System::Mac(target.device.mac))
         || field(4)? != Reading::System(System::Address(ip))
         || field(7)? != Reading::System(System::Firmware(target.running.as_bytes()))
-        || field(8)? != Reading::System(System::Hardware(HARDWARE.as_bytes()))
+        || field(8)? != Reading::System(System::Hardware(target.hardware.as_bytes()))
     {
         return Err(Error::Target);
     }
-    Ok(())
+    Ok(mask)
+}
+
+impl Image<'_> {
+    fn needs_discovery(&self) -> bool {
+        self.format == Format::Header16 && (self.bytes[8] & 4 == 0 || self.flash_sensitive())
+    }
+
+    fn flash_sensitive(&self) -> bool {
+        matches!(self.profile.hardware, "TL-SG116E 1.0" | "TL-SG116E 1.20")
+            && self.bytes[8] & 8 == 0
+    }
+
+    // In a complete discovery response, presence of 000e selects the
+    // character set. The value itself is the factory-default flag.
+    fn compatible(&self, reply: &ReadReply<'_>) -> Result<(), Error> {
+        let mut flash = None;
+        let mut charset = false;
+        for row in &reply.records {
+            match row.kind {
+                14 if !charset && row.value.len() == 1 => charset = true,
+                15 if flash.is_none() => {
+                    flash = Some(u32::from_be_bytes(
+                        row.value.try_into().map_err(|_| Error::Target)?,
+                    ))
+                }
+                14 | 15 => return Err(Error::Target),
+                _ => {}
+            }
+        }
+        if self.flash_sensitive() && flash.is_none() {
+            return Err(Error::Target);
+        }
+        if charset && self.bytes[8] & 4 == 0 || self.flash_sensitive() && flash == Some(1_835_008) {
+            return Err(Error::Image);
+        }
+        Ok(())
+    }
+
+    async fn check_flags(
+        &self,
+        client: &mut Client<'_>,
+        target: Target<'_>,
+        local: Ipv4Addr,
+        mask: u32,
+    ) -> Result<(), Error> {
+        if !self.needs_discovery() {
+            return Ok(());
+        }
+        let mut observed = None;
+        client
+            .discover(target.device.address, Duration::from_secs(1), |packet| {
+                let read = || {
+                    if packet.device != target.device || observed.is_some() {
+                        return Err(Error::Target);
+                    }
+                    let reply = packet.reply().map_err(|_| Error::Native)?;
+                    if identity(&reply, target, local)? != mask {
+                        return Err(Error::Target);
+                    }
+                    self.compatible(&reply)
+                };
+                observed = Some(read());
+            })
+            .await
+            .map_err(native)?;
+        observed.ok_or(Error::Target)?
+    }
 }
