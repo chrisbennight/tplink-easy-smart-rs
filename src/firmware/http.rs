@@ -145,8 +145,11 @@ fn login(body: &str) -> bool {
 // Return the code before the field without evaluating any page content.
 fn script_prefix(prefix: &str) -> Option<&str> {
     let before = prefix.to_ascii_lowercase();
-    let (_, script) = before.rsplit_once("<script")?;
-    let (attributes, code) = script.split_once('>')?;
+    let (attributes, code) = match before.rsplit_once("<script") {
+        Some((_, script)) => script.split_once('>')?,
+        None if !before.contains('<') => ("", before.as_str()),
+        None => return None,
+    };
     if !matches!(
         attributes.trim(),
         "" | "type=text/javascript"
@@ -179,45 +182,58 @@ fn script_prefix(prefix: &str) -> Option<&str> {
     Some(&prefix[prefix.len() - code.len()..])
 }
 
-// Only accept the generated information object. Static HTML contains
-// unrelated placeholder model and build values.
-pub(super) fn identity(body: &str, mac: &str, running: &str) -> bool {
-    let Some((prefix, tail)) = body.split_once("var info_ds") else {
-        return false;
-    };
-    if script_prefix(prefix).is_none() || tail.contains("var info_ds") || login(body) {
-        return false;
+// Parse the complete data object. A value is a single double-quoted
+// string in brackets. Treat comments, escapes and expressions as unknown.
+fn information(body: &str) -> Option<std::collections::HashMap<&str, &str>> {
+    let (prefix, tail) = body.split_once("var info_ds")?;
+    let code = script_prefix(prefix)?.trim_end();
+    if !prefix.contains('<')
+        || !(code.is_empty() || code.ends_with(';'))
+        || tail.contains("var info_ds")
+        || login(body)
+    {
+        return None;
     }
-    let Some(end) = tail.to_ascii_lowercase().find("</script>") else {
-        return false;
-    };
-    let Some(data) = tail[..end]
+    let end = tail.to_ascii_lowercase().find("</script>")?;
+    let mut data = tail[..end]
         .trim_start()
-        .strip_prefix('=')
-        .and_then(|v| v.trim_start().strip_prefix('{'))
-        .and_then(|v| v.split_once('}').map(|p| p.0))
-    else {
-        return false;
-    };
-    let field = |name: &str| {
-        let (prefix, after) = data.split_once(name)?;
-        if after.contains(name) || !(prefix.trim().is_empty() || prefix.trim_end().ends_with(',')) {
+        .strip_prefix('=')?
+        .trim_start()
+        .strip_prefix('{')?
+        .trim_start();
+    let mut fields = std::collections::HashMap::new();
+    loop {
+        let (key, rest) = data.split_once(':')?;
+        let key = key.trim_end();
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return None;
         }
-        let value = after
-            .trim_start()
-            .strip_prefix(':')?
+        let (value, rest) = rest
             .trim_start()
             .strip_prefix('[')?
-            .split_once(']')?
-            .0
-            .trim();
-        value.strip_prefix('"')?.strip_suffix('"')
+            .trim_start()
+            .strip_prefix('"')?
+            .split_once('"')?;
+        if value.contains(['\\', '\n', '\r']) || fields.insert(key, value).is_some() {
+            return None;
+        }
+        let rest = rest.trim_start().strip_prefix(']')?.trim_start();
+        if let Some(after) = rest.strip_prefix('}') {
+            let after = after.trim_start();
+            return (after.is_empty() || after.starts_with(';')).then_some(fields);
+        }
+        data = rest.strip_prefix(',')?.trim_start();
+    }
+}
+
+pub(super) fn identity(body: &str, mac: &str, running: &str) -> bool {
+    let Some(fields) = information(body) else {
+        return false;
     };
-    field("macStr").is_some_and(|s| {
+    fields.get("macStr").is_some_and(|s| {
         s.eq_ignore_ascii_case(mac) || s.eq_ignore_ascii_case(&mac.replace('-', ":"))
-    }) && field("hardwareStr") == Some(HARDWARE)
-        && field("firmwareStr") == Some(running)
+    }) && fields.get("hardwareStr") == Some(&HARDWARE)
+        && fields.get("firmwareStr") == Some(&running)
 }
 
 pub(super) fn classify(body: &str) -> Result<(), Error> {
@@ -256,21 +272,22 @@ pub(super) fn classify(body: &str) -> Result<(), Error> {
             ambiguous = true;
             continue;
         }
+        let Some(code) = script_prefix(&body[..pos]) else {
+            ambiguous = true;
+            continue;
+        };
         if let Some((_, reason)) = errors.iter().find(|(s, _)| *s == value) {
             return Err(Error::Reported(*reason));
         }
         // Only the first statement of the body or a script can indicate
         // acceptance. Conditional failures still matter anywhere.
-        let prefix = body[..pos].trim_end();
+        let prefix = code.trim_end();
         let start = prefix
             .strip_suffix("var tip;")
             .or_else(|| prefix.strip_suffix("var"))
             .unwrap_or(prefix)
             .trim_end();
-        ambiguous = ambiguous
-            || accepted
-            || !value.is_empty()
-            || !(start.is_empty() || script_prefix(start) == Some(""));
+        ambiguous |= accepted || !value.is_empty() || !start.is_empty();
         accepted = true;
     }
     if accepted && !ambiguous {

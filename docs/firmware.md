@@ -82,8 +82,10 @@ observed flags because the selector is unknown. Never edit an image to pass.
    same local IP. The probe checks access and identity. It cannot prove the
    cookie will survive preparation. The October image references
    `info_ds.macStr`, `hardwareStr` and `firmwareStr`. Its static HTML includes
-   unrelated placeholder values. We parse the object only, accepting quoted
-   single-element arrays, exact build spacing and hyphen or colon MACs.
+   unrelated placeholder values. We accept an object of unique field names
+   with one double-quoted string in each array, exact build spacing and hyphen
+   or colon MACs. Comments, escapes or expressions inside the object stop
+   preflight. The probe reads data only and never executes scripts.
    The [integration fixture](https://github.com/Aohzan/hass-tplink-easysmartswitch/blob/d7727ea43676941f3f6d25892d10652b618ff141/tests/test_tplink.py)
    illustrates the colon form on a different model. Live V3 formatting is unconfirmed.
 5. The library requires a zero-status operation 4 acknowledgement from the

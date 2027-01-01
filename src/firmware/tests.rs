@@ -103,6 +103,8 @@ fn response_grammar() {
     for body in [
         "",
         r#"tip="";tip="";"#,
+        r#"var tip=""; /* tip="Failed to erase/write flash memory!"; */"#,
+        r#"<script>var tip=""; /* tip="Failed to erase/write flash memory!"; */</script>"#,
         r#"<!-- <script>var tip = "";</script> -->"#,
         r#"<script type="text/plain">tip="";</script>"#,
         r#"tip="";<form action="logon.cgi">"#,
@@ -424,6 +426,20 @@ hardwareStr:[
     );
     let mac = "02-00-00-00-00-02";
     assert!(http::identity(&info, mac, OLD));
+    let commented = info
+        .replace("macStr:", "/* example, macStr:")
+        .replace("};", "*/ };");
+    assert!(!http::identity(&commented, mac, OLD));
+    assert!(!http::identity(
+        &info.replace("macStr:", "macStr:[\"duplicate\"],macStr:"),
+        mac,
+        OLD
+    ));
+    assert!(http::identity(
+        &info.replace("TL-SG1428PE\"", "TL-SG1428PE, office\""),
+        mac,
+        OLD
+    ));
     let variant = info
         .replace(
             "<script>",
