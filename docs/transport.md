@@ -1,10 +1,11 @@
 # UDP transport
 
-Use `client::Client` in a Tokio runtime with networking and timers. Bind one
-client per interface to its IPv4 address and UDP port 29809. Supply that
-interface’s MAC address and the static protocol key bytes from your own
-configuration. The crate includes no key. RC4 is a legacy compatibility
-requirement with no integrity protection. Use an isolated management LAN.
+`client::Client` requires a Tokio runtime with networking and timers. Call
+`Client::bind` with UDP port 29809 and the IPv4 address of the interface
+facing the switches, and supply that interface's MAC address along with the
+static protocol key bytes from your own configuration (no key is included in
+this crate). RC4 is only there for legacy compatibility and gives no
+integrity protection, so use an isolated management LAN.
 
 `discover` sends one request to an explicit subnet broadcast address on port
 29808. It calls the supplied function for each valid successful response from
@@ -15,6 +16,25 @@ For a known device, call `read` with its IPv4 endpoint, MAC and requested
 records. The client checks the source IP and port, MAC, sequence and
 [reply framing](protocol.md#framing). Use `packet.reply()?.records` to read
 the values. A matching switch error or malformed reply ends the read.
+
+## Network requirements
+
+Even when a request goes straight to a switch, the reply can still be sent
+to `255.255.255.255` on port 29809. Because Linux does not deliver those
+broadcasts to a socket bound to a single interface address, the client
+listens on all local IPv4 addresses. The address given to `Client::bind`
+still identifies the interface and is used by firmware upload for its web
+connection.
+
+Only one client on a host can use a given port, even if different interfaces
+are specified. A single client can serve multiple switches in turn.
+
+These broadcasts do not cross routers. Either run the client on the same
+network segment as the switch or use a UDP broadcast relay between them. A
+relay has to forward port 29808 for discovery and port 29809 for replies,
+and it must keep the source address and port intact because the client
+checks them. No relay has been tested with these switches. Containers need
+either host networking or an interface on the switch's segment.
 
 ## Request format and limits
 
