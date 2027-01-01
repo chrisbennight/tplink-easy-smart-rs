@@ -26,6 +26,27 @@ Every setting change follows a straightforward pattern: the library sends the up
 
 In Rust, changing settings is split into two steps. First, typed builders assemble the change without touching the network. Then `Session::change` sends it and checks the result. The record encoders and decoders also work on their own, which comes in handy for tests and for replies you have already unpacked. Looking up a [device profile](https://github.com/chrisbennight/tplink-easy-smart-rs/blob/main/docs/profiles.md), validating a firmware file, and comparing two configuration downloads are offline only.
 
+## How this relates to other projects
+
+Several other projects speak this same UDP protocol, and one of them may be a better fit for what you need.
+
+| Project | Language | Good at |
+| --- | --- | --- |
+| [escp-go](https://github.com/davidlukac/escp-go) | Go | Reads and changes verified on a physical TL-SG108E V6, rules that block risky changes, a fake switch for your tests, and detailed [protocol notes](https://github.com/davidlukac/escp-go/blob/main/PROTOCOL.md) |
+| [terraform-provider-tplinkeasysmart](https://github.com/davidlukac/terraform-provider-tplinkeasysmart) | Go, used from Terraform or OpenTofu | Managing switch settings as code, built on escp-go |
+| [tplink-escp](https://github.com/1-TB/TPLinkSwitchLibrary) | TypeScript | Node.js programs with broad coverage, including PoE and cable tests, tested on a physical TL-SG1024DE V7 |
+| [smrt](https://github.com/philippechataignon/smrt) | Python | Reading settings and editing 802.1Q VLANs from the command line, using the older login |
+| [tplink-easysmart](https://github.com/markpash/tplink-easysmart) | Go and Perl | Research into the TL-SG108E V6, its firmware format, and recovery, along with a Go client and command-line tool |
+
+This library is a good fit if you want:
+
+- **Rust and Python from a single codebase**, with typed readings and setting changes.
+- **Wide feature coverage.** PoE, cable tests, configuration restore, and firmware transfers are all included. By comparison, escp-go leaves out configuration restore and firmware transfers on purpose.
+- **Setting changes checked for you.** With escp-go, reading most settings back is left to your program, although its Terraform provider handles that for you.
+- **No hidden retries or fallbacks.** Each change is sent once over the session type you chose. By contrast, escp-go can repeat a change that gets no answer, and tplink-escp can try several session types for you, which may be just what you want.
+
+If you have a TL-SG108E V6 and want changes already proven on hardware, start with escp-go or its Terraform provider.
+
 ## Install
 
 This library is not published on crates.io or PyPI. You can download it from the [releases page](https://github.com/chrisbennight/tplink-easy-smart-rs/releases).
@@ -166,7 +187,7 @@ For PoE, error handling, and details on how calls behave, see the [Python guide]
 
 ## Before you connect
 
-- **Same network segment.** Switches may reply by broadcast, so run your program on the same network segment as the switch. Traffic uses UDP ports 29808 and 29809. See the [network requirements](https://github.com/chrisbennight/tplink-easy-smart-rs/blob/main/docs/transport.md#network-requirements) for details. Because the protocol's encryption is weak, keep it on an isolated management network.
+- **Same network segment.** Switches may reply by broadcast, so run your program on the same network segment as the switch. Traffic uses UDP ports 29808 and 29809. See the [network requirements](https://github.com/chrisbennight/tplink-easy-smart-rs/blob/main/docs/transport.md#network-requirements) for details.
 - **Pick a session type.** Different firmware versions log in differently. You choose the session type explicitly, and the library never guesses or switches between them. The [session notes](https://github.com/chrisbennight/tplink-easy-smart-rs/blob/main/docs/transport.md#protected-sessions) list which firmware each type is known from.
 
 | Session | Rust | Python |
@@ -180,27 +201,6 @@ Using either protected type requires an offer format to define the layout of the
 ## Status
 
 Direct reads over a static session have worked on a physical TL-SG1428PE (hardware 3.0, firmware 1.0.0 Build 20221012 Rel.50168). As far as we know, discovery by broadcast, setting changes, and the protected sessions have not been confirmed on a physical switch. Those parts are tested against simulated switches and follow TP-Link's utility and other open-source clients. Firmware transfers are experimental. [Issue #1](https://github.com/chrisbennight/tplink-easy-smart-rs/issues/1) tracks hardware coverage, and results from other models are welcome there.
-
-## Other projects
-
-Several other projects speak this same UDP protocol, and one of them may be a better fit for what you need.
-
-| Project | Language | Good at |
-| --- | --- | --- |
-| [escp-go](https://github.com/davidlukac/escp-go) | Go | Reads and changes verified on a physical TL-SG108E V6, rules that block risky changes, a fake switch for your tests, and detailed [protocol notes](https://github.com/davidlukac/escp-go/blob/main/PROTOCOL.md) |
-| [terraform-provider-tplinkeasysmart](https://github.com/davidlukac/terraform-provider-tplinkeasysmart) | Go, used from Terraform or OpenTofu | Managing switch settings as code, built on escp-go |
-| [tplink-escp](https://github.com/1-TB/TPLinkSwitchLibrary) | TypeScript | Node.js programs with broad coverage, including PoE and cable tests, tested on a physical TL-SG1024DE V7 |
-| [smrt](https://github.com/philippechataignon/smrt) | Python | Reading settings and editing 802.1Q VLANs from the command line, using the older login |
-| [tplink-easysmart](https://github.com/markpash/tplink-easysmart) | Go and Perl | Research into the TL-SG108E V6, its firmware format, and recovery, along with a Go client and command-line tool |
-
-This library is a good fit if you want:
-
-- **Rust and Python from a single codebase**, with typed readings and setting changes.
-- **Wide feature coverage.** PoE, cable tests, configuration restore, and firmware transfers are all included. By comparison, escp-go leaves out configuration restore and firmware transfers on purpose.
-- **Setting changes checked for you.** With escp-go, reading most settings back is left to your program, although its Terraform provider handles that for you.
-- **No hidden retries or fallbacks.** Each change is sent once over the session type you chose. By contrast, escp-go can repeat a change that gets no answer, and tplink-escp can try several session types for you, which may be just what you want.
-
-If you have a TL-SG108E V6 and want changes already proven on hardware, start with escp-go or its Terraform provider.
 
 ## Documentation
 
