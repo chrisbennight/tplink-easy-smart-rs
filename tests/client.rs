@@ -9,6 +9,7 @@ use std::{
 use tokio::{net::UdpSocket, time::timeout};
 use tplink_easy_smart::{
     DecodeError, Record,
+    account::Replacement,
     client::{Acknowledgement, Action, Client, Device, Error, Session},
     maintenance::{BackupProfile, CableTest, Condition, RestoreDevice},
     switching::Change,
@@ -496,4 +497,57 @@ async fn restore_checks_session_target_and_sends_one_file_record() {
         peer.step(3, &request, &[], Some(&secret), 0).await;
     });
     assert_eq!(ack.unwrap(), Acknowledgement::Accepted);
+}
+
+#[tokio::test]
+async fn replacement_sends_the_complete_account_bundle_once() {
+    for acknowledged in [true, false] {
+        let peer = Peer::new().await;
+        let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+        let current = ephemeral();
+        let new = ephemeral();
+        let replacement = Replacement::new(&new[0], &new[1]).unwrap();
+        let session = peer.login(&mut client, &current, 0).await.unwrap();
+        let (result, ()) = tokio::join!(
+            session.replace_credentials(&mut client, &replacement, Duration::from_millis(250)),
+            async {
+                peer.step(2, TOKEN, &[], None, 0).await;
+                let (addr, mut packet) = peer.receive().await;
+                assert_eq!(packet[1], 3);
+                assert!(packet[26..28] == 3u16.to_be_bytes());
+                let mut body = &packet[32..];
+                for (kind, field) in (0x0200u16..=0x0203).zip(current.iter().chain(&new)) {
+                    let value = field.as_bytes_with_nul();
+                    assert!(body[..2] == kind.to_be_bytes());
+                    assert!(body[2..4] == (value.len() as u16).to_be_bytes());
+                    assert!(body[4..].starts_with(value));
+                    body = &body[4 + value.len()..];
+                }
+                assert!(body == [255, 255, 0, 0]);
+                if acknowledged {
+                    packet.truncate(32);
+                    packet[1] = 4;
+                    packet[20..22].copy_from_slice(&36u16.to_be_bytes());
+                    packet.extend([255, 255, 0, 0]);
+                    peer.reply(addr, &packet).await;
+                }
+            }
+        );
+        // Catch duplicate sends, including retries during the lost reply.
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                peer.socket.recv_from(&mut [0; 1])
+            )
+            .await
+            .is_err()
+        );
+        if acknowledged {
+            assert_eq!(result.unwrap(), Acknowledgement::Accepted);
+        } else {
+            assert!(
+                matches!(result, Err(Error::Unconfirmed(cause)) if matches!(*cause, Error::Timeout))
+            );
+        }
+    }
 }
