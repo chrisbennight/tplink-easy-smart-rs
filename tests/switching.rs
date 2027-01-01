@@ -228,7 +228,13 @@ fn port_readback_ignores_negotiated_state_but_requires_one_configured_match() {
     );
     assert!(change.matches(&reply(&[(0x1000, &[])])).is_err());
     assert!(Change::port(0, true, Speed::Auto, false).is_err());
-    assert!(Change::port(8, true, Speed::Full100, true).is_err());
+    assert_eq!(
+        Change::port(8, true, Speed::Full100, true)
+            .unwrap()
+            .records()[0]
+            .value,
+        [8, 1, 0, 5, 0, 1, 0]
+    );
 }
 
 #[test]

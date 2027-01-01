@@ -854,6 +854,30 @@ async fn tokenless_reads_and_verified_writes_share_the_original_channel() {
 }
 
 #[tokio::test]
+async fn tokenless_credentials_can_be_checked_without_a_change() {
+    let mut peer = Peer::new().await;
+    let static_key = peer.key;
+    let mut client = Client::bind(LOCAL, HOST, &static_key).unwrap();
+    let secret = ephemeral();
+    let reader = peer.tokenless(&mut client).await;
+    let mut session = reader.with_credentials(&secret[0], &secret[1]);
+    for status in [1, 0] {
+        let (result, ()) = tokio::join!(
+            session.check_credentials(&mut client, WAIT),
+            peer.step(0, &[], &[], Some(&secret), status)
+        );
+        match status {
+            0 => result.unwrap(),
+            _ => assert!(matches!(
+                result,
+                Err(Error::Reply(DecodeError::DeviceError(1)))
+            )),
+        }
+        assert!(!session.pending_change());
+    }
+}
+
+#[tokio::test]
 async fn tokenless_cancelled_write_and_displaced_session_do_not_trigger_replay() {
     let mut peer = Peer::new().await;
     let static_key = peer.key;

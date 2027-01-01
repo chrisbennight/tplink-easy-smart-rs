@@ -253,9 +253,10 @@ class SwitchTest(unittest.TestCase):
     def test_refused_login_hides_the_password(self):
         self.fake.password = "other"
         switch = self.connect()
-        with self.assertRaises(tp.LoginError) as raised:
-            switch.read()
-        self.assertNotIn(PASSWORD, repr(switch) + repr(raised.exception))
+        for call in (switch.read, switch.check_login):
+            with self.assertRaises(tp.LoginError) as raised:
+                call()
+            self.assertNotIn(PASSWORD, repr(switch) + repr(raised.exception))
 
     def test_token_session_is_released_after_each_call(self):
         switch = self.connect(session="token", offer="fixed-short")

@@ -152,6 +152,11 @@ the requested changes. Expect operation 4 with status 0 and verify a
 settings change with a separate read. No automatic `0901` request is sent.
 Leave header bytes 26 and 27 zero regardless of the previous reply.
 
+`Session::check_credentials` sends only the `0200` and `0202` fields in
+operation 3 and expects operation 4 back with status 0, without changing
+any settings. This login step comes from the [Go client's protocol notes](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md) for TL-SG108E V6 builds
+20230218 and 20250710, and we haven't verified it on a switch.
+
 Account replacement and remote release are unsupported on this profile.
 Drop the local handle. Displacement can look like a timeout. Inspect any
 uncertain change separately before proceeding.

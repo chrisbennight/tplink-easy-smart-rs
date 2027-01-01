@@ -60,10 +60,12 @@ first octets of 0, 127, or 224–255, along with a zero last octet. The
 library allows a zero last octet since that address can be a usable host on
 some subnets. It enforces the other target and timing limits only on fields
 being changed and sends everything else back exactly as the switch reported
-it. It does not support clearing a target with 0.0.0.0, and enabling
-recovery on a port requires a target. The utility also allows blank timing
-fields, while the library always sends complete settings instead of making
-assumptions about how a device handles a blank field.
+it. Setting the target to 0.0.0.0 clears it while recovery is off on that
+port. We haven't tested that on a switch, so the read after the change
+confirms the result. You need a target to turn recovery on. The utility
+also allows blank timing fields, while the library always sends complete
+settings instead of making assumptions about how a device handles a blank
+field.
 
 Recovery requires both flags. Check every enabled port before enabling it
 globally. The target must be the powered device on the selected port. A

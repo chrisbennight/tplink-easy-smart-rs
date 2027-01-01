@@ -14,8 +14,8 @@ class SwitchTimeoutError(EasySmartError):
 class LoginError(EasySmartError):
     """The switch refused the login, usually because of the credentials.
 
-    A tokenless session has no login step. Wrong credentials first appear
-    there as an UnconfirmedError with a status.
+    Reads in a tokenless session do not test the password. Use
+    Switch.check_login() there.
     """
 
 class UnconfirmedError(EasySmartError):
@@ -155,6 +155,12 @@ class Switch:
         """Pass an offer with token and tokenless sessions only. MAC addresses
         use colons. The timeout is in seconds and applies to each request."""
 
+    def check_login(self) -> None:
+        """Test the credentials without changing anything.
+
+        Raises LoginError if the switch refuses them.
+        """
+
     def read(self) -> Snapshot: ...
     def set_port(
         self,
@@ -164,9 +170,9 @@ class Switch:
         speed: _Speed | None = None,
         flow_control: bool | None = None,
     ) -> None:
-        """Omitted settings stay as the switch reported them. A fixed speed below
-        1000 turns flow control off, because the switch only keeps it with "auto"
-        and "1000-full"."""
+        """Omitted settings stay as the switch reported them, except that a fixed
+        speed below 1000 turns flow control off. A switch may drop flow control
+        at those speeds, which raises UnconfirmedError."""
 
     def set_poe_port(
         self,
@@ -188,7 +194,9 @@ class Switch:
         interval_s: int | None = None,
         failure_threshold: int | None = None,
         break_s: int | None = None,
-    ) -> None: ...
+    ) -> None:
+        """Use the target "0.0.0.0" to clear it while recovery is off."""
+
     def set_poe_extended(self, port: int, enabled: bool) -> None: ...
     def set_led(self, enabled: bool) -> None: ...
     def restart(self, *, save: bool) -> None:

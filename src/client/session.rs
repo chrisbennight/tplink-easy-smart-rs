@@ -229,9 +229,28 @@ impl<'a> Session<'a> {
             session.token = Some(control(client, device, value, session.scope(), end).await?);
             session.protection = Some(provider);
         }
-        let seq = session.send(client, &credentials, end).await?;
-        session.next(client, seq, ReplyKind::Ack, end).await?;
+        session.submit_credentials(client, end).await?;
         Ok(session)
+    }
+
+    async fn submit_credentials(
+        &mut self,
+        client: &mut Client<'_>,
+        end: Instant,
+    ) -> Result<(), Error> {
+        let seq = self.send(client, &self.credentials(), end).await?;
+        self.next(client, seq, ReplyKind::Ack, end).await?;
+        Ok(())
+    }
+
+    /// Send only the credentials and wait for the switch to accept them.
+    /// This changes no settings. The tokenless profile has no other login step.
+    pub async fn check_credentials(
+        &mut self,
+        client: &mut Client<'_>,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        self.submit_credentials(client, deadline(timeout)?).await
     }
 
     fn scope(&self) -> Scope<'_> {

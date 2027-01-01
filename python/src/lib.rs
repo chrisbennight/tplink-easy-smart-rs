@@ -372,6 +372,19 @@ impl Switch {
         })
     }
 
+    fn check_login(&self, py: Python<'_>) -> PyResult<()> {
+        self.run(py, async |link| {
+            // The other session types logged in when this call opened one.
+            if matches!(self.mode, Mode::Tokenless(_)) {
+                link.session
+                    .check_credentials(&mut link.client, link.wait)
+                    .await
+                    .map_err(login_failure)?;
+            }
+            Ok(())
+        })
+    }
+
     fn read(&self, py: Python<'_>) -> PyResult<Snapshot> {
         self.run(py, async |link| self.snapshot(link).await.map_err(failure))
     }

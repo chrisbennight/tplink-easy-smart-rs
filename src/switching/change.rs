@@ -31,7 +31,6 @@ pub struct PortUpdate {
 #[non_exhaustive]
 pub enum ChangeError {
     InvalidPort,
-    ForcedFlowControl,
     InvalidGroup,
     SingleMember,
     TooManyMembers,
@@ -82,9 +81,6 @@ impl Change {
         if port == 0 {
             return Err(ChangeError::InvalidPort);
         }
-        if flow && !matches!(speed, Speed::Auto | Speed::Full1000) {
-            return Err(ChangeError::ForcedFlowControl);
-        }
         Ok(Self::single(
             Query::Ports,
             vec![port, enabled.into(), 0, speed as u8, 0, flow.into(), 0],
@@ -92,7 +88,7 @@ impl Change {
     }
 
     /// Change some fields of a fresh port row. Fixed speeds below 1000 turn
-    /// flow control off, because the switch drops it there.
+    /// flow control off unless requested. A measured switch drops it there.
     pub fn update_port(current: Switching<'_>, update: PortUpdate) -> Result<Self, ChangeError> {
         let Switching::Port {
             port: port @ 1..,
@@ -108,7 +104,6 @@ impl Change {
         let speed = update.speed.map_or(configured_speed, |speed| speed as u8);
         let forced = (Speed::Half10 as u8..=Speed::Full100 as u8).contains(&speed);
         let flow = match update.flow {
-            Some(true) if forced => return Err(ChangeError::ForcedFlowControl),
             Some(flow) => flow.into(),
             None if forced && update.speed.is_some() => 0,
             None => configured_flow,

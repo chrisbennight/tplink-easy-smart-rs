@@ -321,7 +321,7 @@ impl Change {
 
     /// The target must be the actual powered device. A wrong address can
     /// cause repeated power cycling. Omitted fields come from the supplied row
-    /// unchecked. Enabling a port needs a target.
+    /// unchecked. Recovery needs a target. Use 0.0.0.0 to clear it while off.
     pub fn port_recovery(
         current: PortRecovery,
         update: RecoveryUpdate,
@@ -331,9 +331,13 @@ impl Change {
         }
         let enabled = flag(current.enabled, update.enabled);
         let target = update.target.unwrap_or(current.target);
-        if update.target.is_some() && matches!(target.octets()[0], 0 | 127 | 224..=255)
-            || update.enabled == Some(true) && target.is_unspecified()
-        {
+        let supplied = update.target.is_some();
+        let invalid = if target.is_unspecified() {
+            enabled == 1 && (supplied || update.enabled.is_some())
+        } else {
+            supplied && matches!(target.octets()[0], 0 | 127 | 224..=255)
+        };
+        if invalid {
             return Err(ChangeError::InvalidTarget);
         }
         let mut value = vec![current.port];
