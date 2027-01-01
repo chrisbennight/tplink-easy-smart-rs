@@ -255,7 +255,7 @@ pub(super) fn legacy_identity(body: &str, mac: &str, target: Target<'_>) -> bool
     let span = |name: &str| {
         let marker = format!(r#"<span class="NORMAL" id="{name}">"#);
         let (_, rest) = table.split_once(&marker)?;
-        if rest.contains(&marker) {
+        if body.matches(name).count() != 1 {
             return None;
         }
         Some(rest.split_once("</span>")?.0.trim())

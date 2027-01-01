@@ -266,12 +266,12 @@ impl Peer {
         assert_eq!(self.device.address, destination);
     }
 
-    fn fields(&self, build: &str) -> Vec<u8> {
+    fn fields(&self, build: &str, mask: [u8; 4]) -> Vec<u8> {
         let mut data = Vec::new();
         for (kind, bytes) in [
             (3u16, MAC.as_slice()),
             (4, &self.device.address.ip().octets()),
-            (5, &[255, 0, 0, 0]),
+            (5, &mask),
             (7, build.as_bytes()),
             (8, self.hardware.as_bytes()),
         ] {
@@ -283,7 +283,7 @@ impl Peer {
     }
 
     async fn information(&self, build: &str) {
-        let data = self.fields(build);
+        let data = self.fields(build, [255, 0, 0, 0]);
         self.step(if self.tokenless { 0 } else { 2 }, false, Some(2), &data, 0)
             .await;
     }
@@ -835,49 +835,54 @@ async fn conditional_flags_stop_before_web_or_preparation() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut peer = Peer::new().await;
         peer.hardware = "TL-SG116E 1.0";
-        let mut client = Client::bind(LOCAL, [2, 0, 0, 0, 0, 1], &peer.key).unwrap();
-        let profile = Profile::lookup(peer.hardware).unwrap();
-        let mut data = layout(profile, Workflow::Single);
-        data[8] = 1;
-        let image = validated(profile, Workflow::Single, &data).unwrap();
-        let mut plan = Upgrade::single(
-            image,
-            Target {
-                hardware: peer.hardware,
-                ..target()
-            },
-        )
-        .unwrap();
-        plan.targets[0].device = peer.device;
-        let mut session = peer.login(&mut client).await;
-        let (result, ()) = tokio::join!(
-            plan.upload_next(&mut client, &mut session, peer.web(), WAIT),
-            async {
-                peer.information(OLD).await;
-                let mut request = [0; 36];
-                let (n, src) = peer.udp.recv_from(&mut request).await.unwrap();
-                assert_eq!(n, 36);
-                crate::wire::apply_static(&peer.key, &mut request).unwrap();
-                assert_eq!(request[1], 0);
-                let mut response = request[..32].to_vec();
-                response[1] = 2;
-                response[2..8].copy_from_slice(&MAC);
-                response.extend(peer.fields(OLD));
-                response.extend([0, 14, 0, 1, 0, 0, 15, 0, 4, 0, 28, 0, 0, 255, 255, 0, 0]);
-                let len = response.len() as u16;
-                response[20..22].copy_from_slice(&len.to_be_bytes());
-                crate::wire::apply_static(&peer.key, &mut response).unwrap();
-                peer.udp.send_to(&response, src).await.unwrap();
-            }
-        );
-        assert_eq!(result, Err(Error::Image));
-        assert!(!session.pending_change());
-        assert_eq!(plan.outcomes(), [Outcome::Ready]);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), peer.tcp.accept())
-                .await
-                .is_err()
-        );
+        for (mask, expected) in [
+            ([255, 0, 0, 0], Error::Image),
+            ([255, 255, 0, 0], Error::Target),
+        ] {
+            let mut client = Client::bind(LOCAL, [2, 0, 0, 0, 0, 1], &peer.key).unwrap();
+            let profile = Profile::lookup(peer.hardware).unwrap();
+            let mut data = layout(profile, Workflow::Single);
+            data[8] = 1;
+            let image = validated(profile, Workflow::Single, &data).unwrap();
+            let mut plan = Upgrade::single(
+                image,
+                Target {
+                    hardware: peer.hardware,
+                    ..target()
+                },
+            )
+            .unwrap();
+            plan.targets[0].device = peer.device;
+            let mut session = peer.login(&mut client).await;
+            let (result, ()) = tokio::join!(
+                plan.upload_next(&mut client, &mut session, peer.web(), WAIT),
+                async {
+                    peer.information(OLD).await;
+                    let mut request = [0; 36];
+                    let (n, src) = peer.udp.recv_from(&mut request).await.unwrap();
+                    assert_eq!(n, 36);
+                    crate::wire::apply_static(&peer.key, &mut request).unwrap();
+                    assert_eq!(request[1], 0);
+                    let mut response = request[..32].to_vec();
+                    response[1] = 2;
+                    response[2..8].copy_from_slice(&MAC);
+                    response.extend(peer.fields(OLD, mask));
+                    response.extend([0, 14, 0, 1, 0, 0, 15, 0, 4, 0, 28, 0, 0, 255, 255, 0, 0]);
+                    let len = response.len() as u16;
+                    response[20..22].copy_from_slice(&len.to_be_bytes());
+                    crate::wire::apply_static(&peer.key, &mut response).unwrap();
+                    peer.udp.send_to(&response, src).await.unwrap();
+                }
+            );
+            assert_eq!(result, Err(expected));
+            assert!(!session.pending_change());
+            assert_eq!(plan.outcomes(), [Outcome::Ready]);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), peer.tcp.accept())
+                    .await
+                    .is_err()
+            );
+        }
     })
     .await
     .unwrap();
@@ -899,6 +904,8 @@ async fn legacy_web_preflight_rejects_placeholders_before_preparation() {
         let mut plan = Upgrade::single(image, target).unwrap();
         plan.targets[0].device = peer.device;
         let mut session = peer.login(&mut client).await;
+        let second = format!("{}{}", peer.web_info(OLD), peer.web_info(NEW));
+        assert!(!http::legacy_identity(&second, "02-00-00-00-00-02", target));
         let empty = peer.web_info(" ");
         let (result, ()) = tokio::join!(
             plan.upload_next(&mut client, &mut session, peer.web(), WAIT),

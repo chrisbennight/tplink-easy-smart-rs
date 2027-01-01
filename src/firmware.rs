@@ -282,8 +282,8 @@ impl<'a> Upgrade<'a> {
         timeout_at(end, async {
             let local = client.firmware_interface().map_err(|_| Error::Target)?;
             let upload = web.multipart(&self.image)?;
-            check(client, session, target, local, timeout).await?;
-            self.image.check_flags(client, target, local).await?;
+            let mask = check(client, session, target, local, timeout).await?;
+            self.image.check_flags(client, target, local, mask).await?;
             web.probe(local, target).await?;
             if Instant::now() >= prepare_by {
                 return Err(Error::Deadline);
@@ -405,7 +405,7 @@ async fn check(
     target: Target<'_>,
     local: Ipv4Addr,
     timeout: Duration,
-) -> Result<(), Error> {
+) -> Result<u32, Error> {
     if session.pending_change() {
         return Err(Error::State);
     }
@@ -417,7 +417,7 @@ async fn check(
     identity(&reply, target, local)
 }
 
-fn identity(reply: &ReadReply<'_>, target: Target<'_>, local: Ipv4Addr) -> Result<(), Error> {
+fn identity(reply: &ReadReply<'_>, target: Target<'_>, local: Ipv4Addr) -> Result<u32, Error> {
     let field = |kind| {
         let mut rows = reply.records.iter().filter(|r| r.kind == kind);
         let first = rows.next().ok_or(Error::Target)?;
@@ -441,7 +441,7 @@ fn identity(reply: &ReadReply<'_>, target: Target<'_>, local: Ipv4Addr) -> Resul
     {
         return Err(Error::Target);
     }
-    Ok(())
+    Ok(mask)
 }
 
 impl Image<'_> {
@@ -485,6 +485,7 @@ impl Image<'_> {
         client: &mut Client<'_>,
         target: Target<'_>,
         local: Ipv4Addr,
+        mask: u32,
     ) -> Result<(), Error> {
         if !self.needs_discovery() {
             return Ok(());
@@ -497,7 +498,9 @@ impl Image<'_> {
                         return Err(Error::Target);
                     }
                     let reply = packet.reply().map_err(|_| Error::Native)?;
-                    identity(&reply, target, local)?;
+                    if identity(&reply, target, local)? != mask {
+                        return Err(Error::Target);
+                    }
                     self.compatible(&reply)
                 };
                 observed = Some(read());
