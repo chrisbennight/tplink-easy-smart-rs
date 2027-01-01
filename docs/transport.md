@@ -72,6 +72,24 @@ from silence.
 
 ## Protected sessions
 
+Choose a profile explicitly. A release date, screen inventory or timeout
+cannot identify the login sequence. [TP-Link](https://www.tp-link.com/us/support/download/tl-sg1428pe/v3/)
+reports a management protocol change in TL-SG1428PE V3 build 20230220.
+The session profiles for 20221012, 20230220 and 20230619 remain unknown.
+
+| Entry point | Setup reply | Read and SET behavior |
+|---|---|---|
+| `Session::login` | No setup | Static login and token refresh |
+| `Session::login_protected` | Static | Protected login and token refresh |
+| `TokenlessReader::open` | Protected | One protected GET selector. Credentials travel with SET. |
+
+Both protected profiles send a static operation 3 with one nonempty
+`0210` record and require a matched operation 4 with status 4098.
+A timeout after transmission leaves setup unconfirmed. Never switch
+profiles automatically. Use exclusive access throughout the session.
+
+### Token profile
+
 On TL-SG1024DE V7 build 20230616 the [reference client](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/client.ts)
 reports that a setup acknowledgement can arrive even when the device
 ignores subsequent protected packets. Only use a profile known to work
@@ -79,9 +97,9 @@ on the target. Reserve exclusive access. Setup and release can affect
 other clients and a failed login can leave the switch locked.
 
 1. Pass a fresh `SessionProtection` provider to `Session::login_protected`.
-   The library sends its nonempty `setup_value()` in record `0210` using
-   static operation 3. Only a matching operation 4 with status 4098
-   acknowledges setup. This status remains an error for ordinary requests.
+   Rust expects static setup and release replies for this profile.
+   The [reference transport](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/transport.ts)
+   tries both envelopes, so actual reply protection needs confirmation.
 2. The provider transforms each complete subsequent packet in place.
    The library requires a successful protected `0901` token read before
    sending the login fields. It never retries or falls back to static login.
@@ -91,6 +109,32 @@ other clients and a failed login can leave the switch locked.
    Ownership can change between the check and release. A lost reply leaves
    the outcome unknown. Failure, cancellation and dropping a session never
    trigger automatic release.
+
+### Tokenless profile
+
+The [Go protocol notes](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md)
+report that TL-SG108E V6 builds 20230218 and 20250710 protect the setup
+reply immediately. The [Go session](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/session.go)
+prepares the provider before receiving it. Although the notes describe
+standalone login, the [request code](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/request.go)
+can proceed directly to GET or an authenticated SET.
+
+Use `TokenlessReader::open` with a fresh provider. After setup, request
+one selector per operation 1 without credentials. Operation 2 must return
+status 0. Call `with_credentials` to attach the username and password
+locally. Account acceptance remains unknown until a credentialed request.
+Operation 3 includes the NUL-terminated `0200` and `0202` fields before
+the requested changes. Expect operation 4 with status 0 and verify a
+settings change with a separate read. No automatic `0901` request is sent.
+Leave header bytes 26 and 27 zero regardless of the previous reply.
+
+Account replacement and remote release are unsupported on this profile.
+Drop the local handle. Displacement can look like a timeout. Inspect any
+uncertain change separately before proceeding.
+Run `cargo test --locked --test client tokenless` to exercise this path
+on loopback and `cargo test --locked --doc` for the [read example](../src/client/session.rs).
+
+### Provider verification
 
 The crate supplies no native provider. To reproduce the independent packet
 check with [tplink-escp 0.3.0](https://www.npmjs.com/package/tplink-escp/v/0.3.0),
@@ -127,8 +171,9 @@ independent downloads before trusting the data. Keep backup bytes out of logs.
 
 ## Maintenance actions
 
-Use `Session::action` to send one [maintenance request](maintenance.md) with
-a refreshed token. It uses operation 3 and waits for one operation 4 reply.
+Use `Session::action` to send one [maintenance request](maintenance.md).
+It refreshes the token when the profile uses one, sends operation 3
+and waits for one operation 4 reply.
 `Acknowledgement::Accepted` confirms receipt only. Inspect the resulting
 state separately. Cable tests return the result for the requested port.
 A missing or invalid result leaves the action unconfirmed. After transmission,
