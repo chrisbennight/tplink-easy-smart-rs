@@ -7,7 +7,9 @@ tracks coverage across firmware and utility versions.
 The [UDP client](docs/transport.md) supports discovery, reads, static
 sessions, changes with readback, configuration downloads and
 [maintenance actions](docs/transport.md#maintenance-actions). Supply the
-static protocol key. The [device profiles](docs/profiles.md) describe the
+static protocol key. [Protected sessions](docs/transport.md#protected-sessions)
+also require a caller-supplied provider. The crate includes no native
+provider for the proprietary packet format. The [device profiles](docs/profiles.md) describe the
 utility's screen choices. Native device checks are pending.
 
 See the [protocol reference](docs/protocol.md) for offline encoders,

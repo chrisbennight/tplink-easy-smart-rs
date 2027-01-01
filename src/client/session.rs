@@ -1,4 +1,7 @@
-use super::{Acknowledgement, Action, Client, Device, Error, Packet, ReplyKind, deadline};
+use super::{
+    Acknowledgement, Action, Client, Device, Error, Packet, ReplyKind, Scope, SessionProtection,
+    deadline,
+};
 use crate::{DecodeError, ReadReply, Record, account::Replacement, wire};
 use std::{ffi::CStr, io, sync::Arc, time::Duration};
 use tokio::time::Instant;
@@ -8,7 +11,7 @@ const TOKEN: Record<'static> = Record {
     value: &[],
 };
 
-/// A device-bound static session. The caller owns both NUL-terminated
+/// A device-bound session. The caller owns both NUL-terminated
 /// credential strings. Dropping this value only releases local state.
 pub struct Session<'a> {
     owner: Arc<()>,
@@ -16,6 +19,7 @@ pub struct Session<'a> {
     username: &'a CStr,
     password: &'a CStr,
     token: u16,
+    protection: Option<Box<dyn SessionProtection + 'a>>,
     pending: bool,
 }
 
@@ -31,19 +35,121 @@ impl<'a> Session<'a> {
         password: &'a CStr,
         timeout: Duration,
     ) -> Result<Self, Error> {
-        let end = deadline(timeout)?;
+        Self::start(client, device, username, password, None, deadline(timeout)?).await
+    }
+
+    /// Set up a fresh protected session on a compatible switch. The setup
+    /// may displace another client. Arrange exclusive access before use.
+    /// Only a successful protected token read permits credential transmission.
+    /// Failure or cancellation can leave the device locked. No automatic
+    /// clear, fallback or retry is attempted.
+    pub async fn login_protected(
+        client: &mut Client<'_>,
+        device: Device,
+        username: &'a CStr,
+        password: &'a CStr,
+        provider: impl SessionProtection + 'a,
+        timeout: Duration,
+    ) -> Result<Self, Error> {
+        Self::start(
+            client,
+            device,
+            username,
+            password,
+            Some(Box::new(provider)),
+            deadline(timeout)?,
+        )
+        .await
+    }
+
+    async fn start(
+        client: &mut Client<'_>,
+        device: Device,
+        username: &'a CStr,
+        password: &'a CStr,
+        protection: Option<Box<dyn SessionProtection + 'a>>,
+        end: Instant,
+    ) -> Result<Self, Error> {
         let mut session = Self {
             owner: Arc::clone(&client.identity),
             device,
             username,
             password,
             token: 0,
+            protection: None,
             pending: false,
         };
         let credentials = session.credentials();
+        if let Some(provider) = protection {
+            wire::validate(&credentials)?;
+            let offer = provider.setup_value();
+            if offer.is_empty() {
+                return Err(
+                    io::Error::new(io::ErrorKind::InvalidInput, "empty session offer").into(),
+                );
+            }
+            session.control(client, offer, end).await?;
+            session.protection = Some(provider);
+        }
         let seq = session.send(client, &credentials, end).await?;
         session.next(client, seq, ReplyKind::Ack, end).await?;
         Ok(session)
+    }
+
+    fn scope(&self) -> Scope<'_> {
+        Scope {
+            token: self.token,
+            protection: self.protection.as_deref(),
+        }
+    }
+
+    /// Explicitly clear the device's protected session. Exclusive access
+    /// is required. The protected token check and clear are separate
+    /// requests, so another client could take over in between.
+    /// This consumes the local session even on error. Inspect any pending
+    /// change first. A pending change prevents sending the clear request.
+    /// Static sessions have no remote release. Drop them locally.
+    pub async fn clear_device_session(
+        mut self,
+        client: &mut Client<'_>,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        let end = deadline(timeout)?;
+        if self.pending {
+            return Err(Error::PendingChange);
+        }
+        if self.protection.is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "no protected session").into());
+        }
+        self.get(client, &[TOKEN], end).await?;
+        self.protection = None;
+        self.control(client, &[], end).await
+    }
+
+    // Setup and clear share a static envelope and a special success status.
+    async fn control(
+        &mut self,
+        client: &mut Client<'_>,
+        value: &[u8],
+        end: Instant,
+    ) -> Result<(), Error> {
+        let seq = client
+            .send(
+                self.device.address,
+                Some(self.device.mac),
+                &[Record {
+                    kind: 0x0210,
+                    value,
+                }],
+                self.scope(),
+                true,
+                end,
+            )
+            .await?;
+        self.next(client, seq, ReplyKind::SessionControl, end)
+            .await
+            .map_err(Error::unconfirmed)?;
+        Ok(())
     }
 
     fn credentials(&self) -> [Record<'a>; 2] {
@@ -250,7 +356,7 @@ impl<'a> Session<'a> {
         records: &[Record<'_>],
         end: Instant,
     ) -> Result<Packet, Error> {
-        // Every write first fetches a token here. Bind the session to its
+        // After setup, bind token requests to the session's
         // original socket even when two networks use the same addresses.
         if !Arc::ptr_eq(&self.owner, &client.identity) {
             return Err(io::Error::new(
@@ -259,7 +365,7 @@ impl<'a> Session<'a> {
             )
             .into());
         }
-        let packet = client.get(self.device, records, self.token, end).await?;
+        let packet = client.get(self.device, records, self.scope(), end).await?;
         self.token = u16::from_be_bytes([packet.bytes[26], packet.bytes[27]]);
         Ok(packet)
     }
@@ -277,7 +383,7 @@ impl<'a> Session<'a> {
                 self.device.address,
                 Some(self.device.mac),
                 records,
-                self.token,
+                self.scope(),
                 true,
                 end,
             )
@@ -292,7 +398,14 @@ impl<'a> Session<'a> {
         end: Instant,
     ) -> Result<Packet, Error> {
         let packet = client
-            .receive(self.device.address, Some(self.device.mac), seq, kind, end)
+            .receive(
+                self.device.address,
+                Some(self.device.mac),
+                seq,
+                kind,
+                self.scope(),
+                end,
+            )
             .await?
             .ok_or(Error::Timeout)?;
         self.token = u16::from_be_bytes([packet.bytes[26], packet.bytes[27]]);

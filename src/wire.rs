@@ -7,13 +7,14 @@ pub(crate) enum ReplyKind {
     Read,
     Ack,
     Backup,
+    SessionControl,
 }
 
 impl ReplyKind {
     pub(crate) fn operation(self) -> u8 {
         match self {
             Self::Read => 2,
-            Self::Ack | Self::Backup => 4,
+            Self::Ack | Self::Backup | Self::SessionControl => 4,
         }
     }
 }

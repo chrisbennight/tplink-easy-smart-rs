@@ -1,4 +1,4 @@
-//! ESCP over IPv4 UDP with the static envelope.
+//! ESCP over IPv4 UDP.
 //! Supply the protocol key separately. RC4 provides no integrity or peer
 //! authentication. Use this legacy protocol only on a trusted management LAN.
 
@@ -21,6 +21,35 @@ mod action;
 mod session;
 pub use action::{Acknowledgement, Action};
 pub use session::Session;
+
+/// A fresh provider for one protected session. This crate includes no
+/// implementation of TP-Link's proprietary packet transformation.
+/// Keep its internal key private and avoid logging any packet data.
+pub trait SessionProtection: Send + Sync {
+    /// The nonempty value of record 0210 prepared for this device profile.
+    fn setup_value(&self) -> &[u8];
+
+    /// Transform one whole datagram in place in either direction. Start
+    /// fresh for each packet. Return false on failure to stop the operation.
+    /// This must complete promptly and must never transmit packets.
+    fn transform(&self, packet: &mut [u8]) -> bool;
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scope<'a> {
+    token: u16,
+    protection: Option<&'a dyn SessionProtection>,
+}
+
+impl Scope<'_> {
+    fn apply(self, static_key: &[u8], packet: &mut [u8]) -> Result<(), Error> {
+        match self.protection {
+            Some(provider) if !provider.transform(packet) => Err(Error::ProtectionFailed),
+            Some(_) => Ok(()),
+            None => Ok(wire::apply_static(static_key, packet)?),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -54,6 +83,7 @@ pub enum Error {
     VerificationMismatch,
     /// More than one UDP endpoint responded with the requested switch MAC.
     AmbiguousDevice,
+    ProtectionFailed,
 }
 
 impl Error {
@@ -81,6 +111,7 @@ impl fmt::Display for Error {
                 f.write_str("readback differs from the requested settings")
             }
             Self::AmbiguousDevice => f.write_str("multiple endpoints reported the switch MAC"),
+            Self::ProtectionFailed => f.write_str("session provider failed"),
             Self::Timeout => f.write_str("ESCP request timed out"),
         }
     }
@@ -138,9 +169,18 @@ impl<'a> Client<'a> {
         mut receive: impl FnMut(Packet),
     ) -> Result<(), Error> {
         let deadline = deadline(window)?;
-        let sequence = self.send(broadcast, None, &[], 0, false, deadline).await?;
+        let sequence = self
+            .send(broadcast, None, &[], Scope::default(), false, deadline)
+            .await?;
         while let Some(packet) = self
-            .receive(broadcast, None, sequence, ReplyKind::Read, deadline)
+            .receive(
+                broadcast,
+                None,
+                sequence,
+                ReplyKind::Read,
+                Scope::default(),
+                deadline,
+            )
             .await?
         {
             receive(packet);
@@ -201,14 +241,15 @@ impl<'a> Client<'a> {
         records: &[Record<'_>],
         timeout: Duration,
     ) -> Result<Packet, Error> {
-        self.get(device, records, 0, deadline(timeout)?).await
+        self.get(device, records, Scope::default(), deadline(timeout)?)
+            .await
     }
 
     async fn get(
         &mut self,
         device: Device,
         records: &[Record<'_>],
-        token: u16,
+        scope: Scope<'_>,
         deadline: Instant,
     ) -> Result<Packet, Error> {
         let sequence = self
@@ -216,7 +257,7 @@ impl<'a> Client<'a> {
                 device.address,
                 Some(device.mac),
                 records,
-                token,
+                scope,
                 false,
                 deadline,
             )
@@ -226,6 +267,7 @@ impl<'a> Client<'a> {
             Some(device.mac),
             sequence,
             ReplyKind::Read,
+            scope,
             deadline,
         )
         .await?
@@ -237,7 +279,7 @@ impl<'a> Client<'a> {
         destination: SocketAddrV4,
         mac: Option<[u8; 6]>,
         records: &[Record<'_>],
-        token: u16,
+        scope: Scope<'_>,
         write: bool,
         deadline: Instant,
     ) -> Result<u16, Error> {
@@ -248,8 +290,8 @@ impl<'a> Client<'a> {
         } else {
             self.counter + 1000
         };
-        let mut bytes = wire::request(mac, self.host, sequence, records, token, write)?;
-        wire::apply_static(self.key, &mut bytes)?;
+        let mut bytes = wire::request(mac, self.host, sequence, records, scope.token, write)?;
+        scope.apply(self.key, &mut bytes)?;
         // Discard queued replies before sequence reuse. Like escp-go, stop
         // after 64 packets so unrelated traffic cannot starve the send.
         for _ in 0..64 {
@@ -281,6 +323,7 @@ impl<'a> Client<'a> {
         mac: Option<[u8; 6]>,
         sequence: u16,
         kind: ReplyKind,
+        scope: Scope<'_>,
         deadline: Instant,
     ) -> Result<Option<Packet>, Error> {
         while Instant::now() < deadline {
@@ -302,7 +345,7 @@ impl<'a> Client<'a> {
                 continue;
             }
             let bytes = &mut self.buffer[..length];
-            wire::apply_static(self.key, bytes)?;
+            scope.apply(self.key, bytes)?;
             if bytes[..2] != [1, kind.operation()]
                 || bytes[14..16] != sequence.to_be_bytes()
                 || mac.is_some_and(|m| bytes[2..8] != m)
@@ -363,7 +406,10 @@ async fn discards_reply_queued_before_sequence_reuse() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        client.send(address, mac, &[], 0, false, end).await.unwrap(),
+        client
+            .send(address, mac, &[], Scope::default(), false, end)
+            .await
+            .unwrap(),
         seq
     );
     assert_eq!(
