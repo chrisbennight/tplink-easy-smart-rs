@@ -42,7 +42,7 @@ See the [type file](tplink_easy_smart.pyi) for every method and field.
 - Every call opens a socket and session, does its work, and closes them when done. The GIL is released while waiting, and calls within the same process take turns because they share a UDP port.
 - If a switch doesn't have a table, that field is `None`. Because the first `read()` checks which tables exist, it can be slower. The `Switch` instance remembers what it finds, so create a new one if you want it to check again.
 - Once that first read is done, a table that answered before going silent raises `SwitchTimeoutError`.
-- A change reads the current settings, sends the update once, and reads the result back. `SwitchTimeoutError` on a change means it was never sent. `UnconfirmedError` means the switch may or may not have applied it—call `read()` to check. If the switch refused, `status` holds the code.
+- Settings that share a record are read first so any you leave out are kept. Switch-wide PoE recovery on/off, extended range, and the LED have nothing else to keep, so they are sent directly. Every setting change is sent once and read back. `SwitchTimeoutError` on a change means it was never sent; `UnconfirmedError` means the switch may or may not have applied it, so call `read()` to check. If the switch refused the change, `status` holds the code.
 - `LoginError` means the switch rejected the login. In a tokenless session, reads don't test the password, so call `check_login()` to test it without changing anything. Otherwise, a wrong password won't show up until the first change, as an `UnconfirmedError` with a `status`.
 
 ## Limits
