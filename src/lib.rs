@@ -61,6 +61,7 @@ pub enum DecodeError {
     SwitchMismatch,
     MoreFragments,
     DeviceError(i32),
+    UnexpectedSessionStatus(i32),
     MissingTerminator,
     InvalidTerminator,
     TruncatedHeader,
@@ -150,7 +151,11 @@ impl<'a> ReadReply<'a> {
         }
         let records = records(payload).collect::<Result<_, _>>()?;
         let code = i32::from_be_bytes([h[16], h[17], h[18], h[19]]);
-        if code != 0 {
+        if kind == wire::ReplyKind::SessionControl {
+            if code != 4098 {
+                return Err(DecodeError::UnexpectedSessionStatus(code));
+            }
+        } else if code != 0 {
             return Err(DecodeError::DeviceError(code));
         }
         let mut host_mac = [0; 6];

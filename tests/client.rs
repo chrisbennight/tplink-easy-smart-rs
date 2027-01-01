@@ -10,7 +10,7 @@ use tokio::{net::UdpSocket, time::timeout};
 use tplink_easy_smart::{
     DecodeError, Record,
     account::Replacement,
-    client::{Acknowledgement, Action, Client, Device, Error, Session},
+    client::{Acknowledgement, Action, Client, Device, Error, Session, SessionProtection},
     maintenance::{BackupProfile, CableTest, Condition, RestoreDevice},
     switching::Change,
 };
@@ -534,14 +534,7 @@ async fn replacement_sends_the_complete_account_bundle_once() {
             }
         );
         // Catch duplicate sends, including retries during the lost reply.
-        assert!(
-            timeout(
-                Duration::from_millis(50),
-                peer.socket.recv_from(&mut [0; 1])
-            )
-            .await
-            .is_err()
-        );
+        peer.assert_quiet().await;
         if acknowledged {
             assert_eq!(result.unwrap(), Acknowledgement::Accepted);
         } else {
@@ -550,4 +543,169 @@ async fn replacement_sends_the_complete_account_bundle_once() {
             );
         }
     }
+}
+
+// Two independent streams stand in for two different envelopes. This only
+// checks routing and the provider contract, never a proprietary cipher.
+struct TestProvider {
+    offer: &'static [u8],
+    key: Option<[u8; 32]>,
+}
+
+impl SessionProtection for TestProvider {
+    fn setup_value(&self) -> &[u8] {
+        self.offer
+    }
+
+    fn transform(&self, packet: &mut [u8]) -> bool {
+        let Some(key) = self.key else { return false };
+        Rc4::new_from_slice(&key).unwrap().apply_keystream(packet);
+        true
+    }
+}
+
+// A synthetic 10-byte value matches the reference provider's short profile.
+const OFFER: &[u8] = &[0; 10];
+
+impl Peer {
+    async fn control(&self, token: u16, value: &[u8], status: i32) {
+        let (addr, mut packet) = self.receive().await;
+        assert_eq!(packet[1], 3);
+        assert!(packet[26..28] == token.to_be_bytes());
+        assert!(packet[32..36] == [2, 16, 0, value.len() as u8]);
+        assert!(packet[36..].starts_with(value));
+        assert!(packet[36 + value.len()..] == [255, 255, 0, 0]);
+        packet.truncate(32);
+        packet[1] = 4;
+        packet[16..20].copy_from_slice(&status.to_be_bytes());
+        packet[20..22].copy_from_slice(&36u16.to_be_bytes());
+        packet[26..28].copy_from_slice(&(token + 1).to_be_bytes());
+        packet.extend([255, 255, 0, 0]);
+        self.reply(addr, &packet).await;
+    }
+
+    async fn assert_quiet(&self) {
+        let mut byte = [0; 1];
+        let receive = self.socket.recv_from(&mut byte);
+        assert!(timeout(Duration::from_millis(50), receive).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn protected_data_between_static_setup_and_explicit_clear() {
+    for (offer, status) in [(OFFER, 0), (&[0; 130][..], 8)] {
+        let mut peer = Peer::new().await;
+        let static_key = peer.key;
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).unwrap();
+        let mut client = Client::bind(LOCAL, HOST, &static_key).unwrap();
+        let secret = ephemeral();
+        let provider = TestProvider {
+            offer,
+            key: Some(key),
+        };
+        let device = peer.device;
+        let (result, ()) = tokio::join!(
+            async {
+                let mut session = Session::login_protected(
+                    &mut client,
+                    device,
+                    &secret[0],
+                    &secret[1],
+                    provider,
+                    WAIT,
+                )
+                .await
+                .unwrap();
+                session.read(&mut client, READ, WAIT).await.unwrap();
+                session.clear_device_session(&mut client, WAIT).await
+            },
+            async {
+                peer.control(0, offer, 4098).await;
+                peer.key = key;
+                peer.step(1, TOKEN, &[], None, 0).await;
+                peer.step(2, &[], &[], Some(&secret), 0).await;
+                peer.step(3, &[0x36, 0, 0, 0], &[], None, 0).await;
+                peer.step(4, TOKEN, &[], None, status).await;
+                if status == 0 {
+                    peer.key = static_key;
+                    peer.control(5, &[], 4098).await;
+                }
+            }
+        );
+        if status == 0 {
+            result.unwrap();
+        } else {
+            assert!(matches!(
+                result,
+                Err(Error::Reply(DecodeError::DeviceError(8)))
+            ));
+            peer.assert_quiet().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejected_setup_or_provider_failure_stops_before_credentials() {
+    let peer = Peer::new().await;
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let secret = ephemeral();
+    for (offer, status) in [(&[][..], 0), (OFFER, 0), (OFFER, 4098)] {
+        let provider = TestProvider { offer, key: None };
+        let (result, ()) = tokio::join!(
+            Session::login_protected(
+                &mut client,
+                peer.device,
+                &secret[0],
+                &secret[1],
+                provider,
+                WAIT
+            ),
+            async {
+                if !offer.is_empty() {
+                    peer.control(0, offer, status).await;
+                }
+            }
+        );
+        if offer.is_empty() {
+            assert!(
+                matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+            );
+        } else if status == 0 {
+            assert!(
+                matches!(result, Err(Error::Unconfirmed(e)) if matches!(*e, Error::Reply(DecodeError::UnexpectedSessionStatus(0))))
+            );
+        } else {
+            assert!(matches!(result, Err(Error::ProtectionFailed)));
+        }
+        peer.assert_quiet().await;
+    }
+}
+
+#[tokio::test]
+async fn setup_ack_without_a_successful_token_read_never_sends_credentials_or_clear() {
+    let mut peer = Peer::new().await;
+    let static_key = peer.key;
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).unwrap();
+    let mut client = Client::bind(LOCAL, HOST, &static_key).unwrap();
+    let secret = ephemeral();
+    let provider = TestProvider {
+        offer: OFFER,
+        key: Some(key),
+    };
+    let device = peer.device;
+    let (result, ()) = tokio::join!(
+        Session::login_protected(&mut client, device, &secret[0], &secret[1], provider, WAIT),
+        async {
+            peer.control(0, OFFER, 4098).await;
+            peer.key = key;
+            peer.step(1, TOKEN, &[], None, 4098).await;
+        }
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Reply(DecodeError::DeviceError(4098)))
+    ));
+    peer.assert_quiet().await;
 }

@@ -68,7 +68,41 @@ Use it for settings readable at the same endpoint. A post-send failure is
 a failure or cancellation check `pending_change()`. When true, inspect the
 state before starting a fresh session. Further changes on the uncertain
 session are blocked. The library never resends a change or infers expiry
-from silence. Protected login variants require separate support.
+from silence.
+
+## Protected sessions
+
+On TL-SG1024DE V7 build 20230616 the [reference client](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/client.ts)
+reports that a setup acknowledgement can arrive even when the device
+ignores subsequent protected packets. Only use a profile known to work
+on the target. Reserve exclusive access. Setup and release can affect
+other clients and a failed login can leave the switch locked.
+
+1. Pass a fresh `SessionProtection` provider to `Session::login_protected`.
+   The library sends its nonempty `setup_value()` in record `0210` using
+   static operation 3. Only a matching operation 4 with status 4098
+   acknowledges setup. This status remains an error for ordinary requests.
+2. The provider transforms each complete subsequent packet in place.
+   The library requires a successful protected `0901` token read before
+   sending the login fields. It never retries or falls back to static login.
+3. `clear_device_session` consumes the session. Inspect pending changes
+   first. A pending change or failed protected token check prevents release.
+   The library then sends a static empty `0210` and expects status 4098.
+   Ownership can change between the check and release. A lost reply leaves
+   the outcome unknown. Failure, cancellation and dropping a session never
+   trigger automatic release.
+
+The crate supplies no native provider. To reproduce the independent packet
+check with [tplink-escp 0.3.0](https://www.npmjs.com/package/tplink-escp/v/0.3.0),
+use its [public API](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/index.ts)
+offline. For each profile, call `newSessionKey()` and use
+`rsaEncryptSessionKey` with that key and the profile's modulus constant.
+The resulting setup value was 10 bytes for the small profile and 130 for
+the large one. With `assemblePacket`, the setup request was 50 or 170
+bytes and the empty reply was 36. Applying `sessionRC4` twice with the
+same key restored a synthetic 40-byte token request. The Rust loopback
+tests substitute independent streams to check the session logic. Neither
+check establishes device compatibility or covers other login sequences.
 
 ## Configuration downloads
 
