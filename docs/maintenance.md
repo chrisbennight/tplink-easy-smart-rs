@@ -21,7 +21,7 @@ before deciding what to do. Never automatically repeat a disruptive action.
 | 4200 | Six bytes | Cable test, CableTestBean and CableTestBeanForSG10XE |
 | 0300 | Empty | Request a configuration download, SystemConfigBean |
 | 0301 | Configuration file bytes | Restore settings, SystemConfigBean. Rediscover and check settings afterwards. |
-| 0600 | Empty | Begin firmware upgrade, SystemUpgradeBean and SwitchBatchUpgradeBean. The subsequent transfer and progress workflow remains open. The library does not start upgrades. |
+| 0600 | Empty | [Firmware preparation](firmware.md) inside a validated transfer only. |
 
 ## Save and reset variants
 

@@ -547,3 +547,43 @@ impl<'a> Session<'a> {
         Ok(packet)
     }
 }
+
+impl Session<'_> {
+    pub(crate) fn firmware_device(&self) -> io::Result<Device> {
+        self.require_token_profile()?;
+        Ok(self.device)
+    }
+
+    pub(crate) async fn prepare_firmware(
+        &mut self,
+        client: &mut Client<'_>,
+        end: Instant,
+    ) -> Result<(), Error> {
+        self.require_token_profile()?;
+        let acknowledgement = self
+            .submit(
+                client,
+                &[Record {
+                    kind: 0x0600,
+                    value: &[],
+                }],
+                end,
+            )
+            .await?;
+        // For the irreversible handoff also require the echoed client MAC.
+        if acknowledgement.bytes[8..14] != client.host {
+            return Err(Error::VerificationMismatch);
+        }
+        // Leave this session pending. Verification requires a fresh login.
+        Ok(())
+    }
+}
+
+impl Client<'_> {
+    pub(crate) fn firmware_interface(&self) -> io::Result<std::net::Ipv4Addr> {
+        match self.socket.local_addr()? {
+            std::net::SocketAddr::V4(addr) => Ok(*addr.ip()),
+            _ => unreachable!("Client binds IPv4"),
+        }
+    }
+}

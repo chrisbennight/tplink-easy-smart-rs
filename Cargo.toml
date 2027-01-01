@@ -10,9 +10,13 @@ description = "Rust library for interoperability with TP-Link Easy Smart switche
 unsafe_code = "forbid"
 
 [dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+sha2 = "0.11"
 getrandom = { version = "0.4", features = ["std"] }
 rc4 = { version = "0.2", features = ["zeroize"] }
-tokio = { version = "1", features = ["net", "time"] }
+tokio = { version = "1", features = ["net", "time", "macros"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync"] }
