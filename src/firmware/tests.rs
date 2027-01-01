@@ -103,6 +103,8 @@ fn response_grammar() {
     for body in [
         "",
         r#"tip="";tip="";"#,
+        r#"<!-- <script>var tip = "";</script> -->"#,
+        r#"<script type="text/plain">tip="";</script>"#,
         r#"tip="";<form action="logon.cgi">"#,
         r#"other_tip="";"#,
         r#"if (true) tip="";"#,
@@ -429,6 +431,11 @@ hardwareStr:[
         )
         .replace("</script>", "</SCRIPT>");
     assert!(http::identity(&variant, mac, OLD));
+    assert!(!http::identity(
+        &info.replace("<script>", r#"<script type="text/plain">"#),
+        mac,
+        OLD
+    ));
     assert!(!http::identity(
         &info.replace("<script>", "<script>//"),
         mac,

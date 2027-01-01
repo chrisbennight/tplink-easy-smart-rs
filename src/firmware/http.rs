@@ -141,21 +141,22 @@ fn login(body: &str) -> bool {
         || lower.contains("type=password")
 }
 
-// Only accept the generated information object. Static HTML contains
-// unrelated placeholder model and build values.
-pub(super) fn identity(body: &str, mac: &str, running: &str) -> bool {
-    let Some((prefix, tail)) = body.split_once("var info_ds") else {
-        return false;
-    };
+// Accept only the narrow inline script forms used for switch data.
+// Return the code before the field without evaluating any page content.
+fn script_prefix(prefix: &str) -> Option<&str> {
     let before = prefix.to_ascii_lowercase();
-    // The consumer reads the generated script. Ignore unrelated tags,
-    // comments and inactive copies without evaluating any page code.
-    let Some((_, script)) = before.rsplit_once("<script") else {
-        return false;
-    };
-    let Some((_, code)) = script.split_once('>') else {
-        return false;
-    };
+    let (_, script) = before.rsplit_once("<script")?;
+    let (attributes, code) = script.split_once('>')?;
+    if !matches!(
+        attributes.trim(),
+        "" | "type=text/javascript"
+            | "type='text/javascript'"
+            | r#"type="text/javascript""#
+            | "language=javascript"
+            | r#"language="javascript""#
+    ) {
+        return None;
+    }
     let inactive = [
         ("<!--", "-->"),
         ("/*", "*/"),
@@ -172,9 +173,19 @@ pub(super) fn identity(body: &str, mac: &str, running: &str) -> bool {
             .rsplit('\n')
             .next()
             .is_some_and(|line| line.contains("//"))
-        || tail.contains("var info_ds")
-        || login(body)
     {
+        return None;
+    }
+    Some(&prefix[prefix.len() - code.len()..])
+}
+
+// Only accept the generated information object. Static HTML contains
+// unrelated placeholder model and build values.
+pub(super) fn identity(body: &str, mac: &str, running: &str) -> bool {
+    let Some((prefix, tail)) = body.split_once("var info_ds") else {
+        return false;
+    };
+    if script_prefix(prefix).is_none() || tail.contains("var info_ds") || login(body) {
         return false;
     }
     let Some(end) = tail.to_ascii_lowercase().find("</script>") else {
@@ -256,10 +267,10 @@ pub(super) fn classify(body: &str) -> Result<(), Error> {
             .or_else(|| prefix.strip_suffix("var"))
             .unwrap_or(prefix)
             .trim_end();
-        let direct = start.is_empty()
-            || start.ends_with("<script>")
-            || start.ends_with(r#"<script type="text/javascript">"#);
-        ambiguous |= accepted || !direct || !value.is_empty();
+        ambiguous = ambiguous
+            || accepted
+            || !value.is_empty()
+            || !(start.is_empty() || script_prefix(start) == Some(""));
         accepted = true;
     }
     if accepted && !ambiguous {
