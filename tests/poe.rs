@@ -179,9 +179,13 @@ fn power_changes_preserve_settings_but_do_not_replay_measurements() {
     }
     let mut future = power;
     future.priority = Priority::Unknown(6);
+    let off = PortUpdate {
+        enabled: Some(false),
+        ..Default::default()
+    };
     assert_eq!(
-        Change::port(future, PortUpdate::default()).unwrap_err(),
-        ChangeError::UnknownPriority
+        Change::port(future, off).unwrap().record().value,
+        [24, 0, 6, 1, 74]
     );
 }
 
@@ -317,7 +321,7 @@ fn recovery_validates_target_and_timers() {
         panic!()
     };
     let base = RecoveryUpdate::default();
-    for target in [[0, 0, 0, 0], [127, 0, 0, 1], [224, 1, 2, 3], [192, 0, 2, 0]] {
+    for target in [[0, 0, 0, 0], [127, 0, 0, 1], [224, 1, 2, 3]] {
         let update = RecoveryUpdate {
             target: Some(target.into()),
             ..base

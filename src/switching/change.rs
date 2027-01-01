@@ -19,11 +19,18 @@ pub enum Speed {
     Full1000 = 6,
 }
 
+/// Omitted settings keep the codes the switch reported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortUpdate {
+    pub enabled: Option<bool>,
+    pub speed: Option<Speed>,
+    pub flow: Option<bool>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ChangeError {
     InvalidPort,
-    ForcedFlowControl,
     InvalidGroup,
     SingleMember,
     TooManyMembers,
@@ -74,12 +81,36 @@ impl Change {
         if port == 0 {
             return Err(ChangeError::InvalidPort);
         }
-        if flow && !matches!(speed, Speed::Auto | Speed::Full1000) {
-            return Err(ChangeError::ForcedFlowControl);
-        }
         Ok(Self::single(
             Query::Ports,
             vec![port, enabled.into(), 0, speed as u8, 0, flow.into(), 0],
+        ))
+    }
+
+    /// Change some fields of a fresh port row. Fixed speeds below 1000 turn
+    /// flow control off unless requested. A measured switch drops it there.
+    pub fn update_port(current: Switching<'_>, update: PortUpdate) -> Result<Self, ChangeError> {
+        let Switching::Port {
+            port: port @ 1..,
+            admin_state,
+            configured_speed,
+            configured_flow,
+            ..
+        } = current
+        else {
+            return Err(ChangeError::InvalidPort);
+        };
+        let enabled = update.enabled.map_or(admin_state, u8::from);
+        let speed = update.speed.map_or(configured_speed, |speed| speed as u8);
+        let forced = (Speed::Half10 as u8..=Speed::Full100 as u8).contains(&speed);
+        let flow = match update.flow {
+            Some(flow) => flow.into(),
+            None if forced && update.speed.is_some() => 0,
+            None => configured_flow,
+        };
+        Ok(Self::single(
+            Query::Ports,
+            vec![port, enabled, 0, speed, 0, flow, 0],
         ))
     }
 

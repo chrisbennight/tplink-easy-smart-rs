@@ -55,13 +55,17 @@ device reboot clears consecutive failures. The reboot count and total
 pings each reset after reaching 9999 or when the switch restarts. Treat
 these as separate counters when calculating changes between samples.
 
-The utility displays 0.0.0.0 as unset. For a supplied address the utility
-rejects first octets 0, 127 or 224–255 and a zero last octet. That last
-check can exclude usable hosts on some subnets. The library follows this
-utility profile and does not offer clearing a target with 0.0.0.0.
-The utility also permits blank timing fields. The library sends complete
-settings from the current row with edits applied, avoiding assumptions
-about how a device treats a blank field.
+The utility shows 0.0.0.0 as unset. For supplied addresses, it rejects
+first octets of 0, 127, or 224–255, along with a zero last octet. The
+library allows a zero last octet since that address can be a usable host on
+some subnets. It enforces the other target and timing limits only on fields
+being changed and sends everything else back exactly as the switch reported
+it. Setting the target to 0.0.0.0 clears it while recovery is off on that
+port. We haven't tested that on a switch, so the read after the change
+confirms the result. You need a target to turn recovery on. The utility
+also allows blank timing fields, while the library always sends complete
+settings instead of making assumptions about how a device handles a blank
+field.
 
 Recovery requires both flags. Check every enabled port before enabling it
 globally. The target must be the powered device on the selected port. A

@@ -217,7 +217,6 @@ pub enum ChangeError {
     MissingBudget,
     BudgetOutOfRange,
     InvalidPort,
-    UnknownSetting,
     UnknownPriority,
     InvalidLimit,
     InvalidTarget,
@@ -234,12 +233,13 @@ impl fmt::Display for ChangeError {
 }
 impl std::error::Error for ChangeError {}
 
-fn flag(current: Setting, desired: Option<bool>) -> Result<u8, ChangeError> {
-    match (current, desired) {
-        (_, Some(value)) => Ok(u8::from(value)),
-        (Setting::Enabled, None) => Ok(1),
-        (Setting::Disabled, None) => Ok(0),
-        (Setting::Unknown(_), None) => Err(ChangeError::UnknownSetting),
+/// Use the requested flag, or the code the switch reported.
+fn flag(current: Setting, desired: Option<bool>) -> u8 {
+    match (desired, current) {
+        (Some(value), _) => value.into(),
+        (None, Setting::Disabled) => 0,
+        (None, Setting::Enabled) => 1,
+        (None, Setting::Unknown(code)) => code,
     }
 }
 
@@ -277,22 +277,31 @@ impl Change {
         })
     }
 
-    /// Change a port's power settings, preserving its other configuration.
+    /// Change a port's power settings. Omitted fields keep the reported codes,
+    /// including unknown ones.
     pub fn port(current: Power, update: PortUpdate) -> Result<Self, ChangeError> {
         if current.port == 0 {
             return Err(ChangeError::InvalidPort);
         }
-        let enabled = flag(current.permission, update.enabled)?;
+        if matches!(update.priority, Some(Priority::Unknown(_))) {
+            return Err(ChangeError::UnknownPriority);
+        }
+        if !matches!(
+            update.limit,
+            None | Some(Limit::Automatic | Limit::Deciwatts(1..=300))
+        ) {
+            return Err(ChangeError::InvalidLimit);
+        }
+        let enabled = flag(current.permission, update.enabled);
         let priority = match update.priority.unwrap_or(current.priority) {
             Priority::High => 0,
             Priority::Middle => 1,
             Priority::Low => 2,
-            Priority::Unknown(_) => return Err(ChangeError::UnknownPriority),
+            Priority::Unknown(code) => code,
         };
         let limit: u16 = match update.limit.unwrap_or(current.limit) {
             Limit::Automatic => 330,
-            Limit::Deciwatts(dw @ 1..=300) => dw,
-            _ => return Err(ChangeError::InvalidLimit),
+            Limit::Deciwatts(code) | Limit::Unknown(code) => code,
         };
         let mut value = vec![current.port, enabled, priority];
         value.extend(limit.to_be_bytes());
@@ -311,7 +320,8 @@ impl Change {
     }
 
     /// The target must be the actual powered device. A wrong address can
-    /// cause repeated power cycling. Omitted fields come from the supplied row.
+    /// cause repeated power cycling. Omitted fields come from the supplied row
+    /// unchecked. Recovery needs a target. Use 0.0.0.0 to clear it while off.
     pub fn port_recovery(
         current: PortRecovery,
         update: RecoveryUpdate,
@@ -319,48 +329,49 @@ impl Change {
         if current.port == 0 {
             return Err(ChangeError::InvalidPort);
         }
-        let enabled = flag(current.enabled, update.enabled)?;
+        let enabled = flag(current.enabled, update.enabled);
         let target = update.target.unwrap_or(current.target);
-        let [first, _, _, last] = target.octets();
-        // The utility leaves an unconfigured IP blank. A zero address
-        // cannot request clearing an existing target.
-        if target.is_unspecified() {
-            if enabled == 1 || update.target.is_some() {
-                return Err(ChangeError::InvalidTarget);
-            }
-        } else if matches!(first, 0 | 127 | 224..=255) || last == 0 {
+        let supplied = update.target.is_some();
+        let invalid = if target.is_unspecified() {
+            enabled == 1 && (supplied || update.enabled.is_some())
+        } else {
+            supplied && matches!(target.octets()[0], 0 | 127 | 224..=255)
+        };
+        if invalid {
             return Err(ChangeError::InvalidTarget);
         }
         let mut value = vec![current.port];
         value.extend(target.octets());
-        for (number, bounds, error) in [
+        for (number, current, bounds, error) in [
             (
-                update.startup_secs.unwrap_or(current.startup_secs),
+                update.startup_secs,
+                current.startup_secs,
                 30..=600,
                 ChangeError::InvalidStartup,
             ),
             (
-                update.interval_secs.unwrap_or(current.interval_secs),
+                update.interval_secs,
+                current.interval_secs,
                 10..=120,
                 ChangeError::InvalidInterval,
             ),
             (
-                update
-                    .failure_threshold
-                    .unwrap_or(current.failure_threshold),
+                update.failure_threshold,
+                current.failure_threshold,
                 1..=10,
                 ChangeError::InvalidThreshold,
             ),
             (
-                update.break_secs.unwrap_or(current.break_secs),
+                update.break_secs,
+                current.break_secs,
                 3..=120,
                 ChangeError::InvalidBreak,
             ),
         ] {
-            if !bounds.contains(&number) {
+            if number.is_some_and(|number| !bounds.contains(&number)) {
                 return Err(error);
             }
-            value.extend(number.to_be_bytes());
+            value.extend(number.unwrap_or(current).to_be_bytes());
         }
         value.push(enabled);
         Ok(Self {
