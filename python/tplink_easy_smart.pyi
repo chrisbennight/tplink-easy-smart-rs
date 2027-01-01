@@ -114,6 +114,8 @@ class Snapshot:
     poe_ports: list[PoePort] | None
     poe_recovery_enabled: bool | None
     poe_recovery_ports: list[PoeRecoveryPort] | None
+    poe_extended: dict[int, bool | None] | None
+    """Extended range by port number."""
     led: bool | None
 
 @final
@@ -161,7 +163,11 @@ class Switch:
         enabled: bool | None = None,
         speed: _Speed | None = None,
         flow_control: bool | None = None,
-    ) -> None: ...
+    ) -> None:
+        """Omitted settings stay as the switch reported them. A fixed speed below
+        1000 turns flow control off, because the switch only keeps it with "auto"
+        and "1000-full"."""
+
     def set_poe_port(
         self,
         port: int,
@@ -183,6 +189,7 @@ class Switch:
         failure_threshold: int | None = None,
         break_s: int | None = None,
     ) -> None: ...
+    def set_poe_extended(self, port: int, enabled: bool) -> None: ...
     def set_led(self, enabled: bool) -> None: ...
     def restart(self, *, save: bool) -> None:
         """Restart, either saving the current settings first or not."""

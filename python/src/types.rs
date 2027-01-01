@@ -8,7 +8,7 @@ use easy_smart::{
     system::System,
 };
 use pyo3::prelude::*;
-use std::fmt::Debug;
+use std::{collections::BTreeMap, fmt::Debug};
 
 macro_rules! data {
     ($(struct $name:ident { $($field:ident: $kind:ty,)* })*) => {$(
@@ -97,6 +97,7 @@ data! {
         poe_ports: Option<Vec<PoePort>>,
         poe_recovery_enabled: Option<bool>,
         poe_recovery_ports: Option<Vec<PoeRecoveryPort>>,
+        poe_extended: Option<BTreeMap<u8, Option<bool>>>,
         led: Option<bool>,
     }
 
@@ -254,6 +255,10 @@ impl Snapshot {
                 Reading::PortRecovery(row) => {
                     let ports = self.poe_recovery_ports.get_or_insert_default();
                     ports.push(row.into());
+                }
+                Reading::Extend { port, enabled } => {
+                    let ports = self.poe_extended.get_or_insert_default();
+                    ports.insert(port, flag(enabled));
                 }
                 Reading::System(System::Led(code)) => self.led = flag(code),
                 _ => used -= 1,

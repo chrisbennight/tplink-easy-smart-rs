@@ -52,6 +52,7 @@ class FakeSwitch:
                      (0x3600, bytes([1, 1, 2]) + struct.pack(">5HB", 300, 37, 69, 540, 330, 2)),
                      (0x3600, bytes([2, 0, 0]) + struct.pack(">5HB", 330, 0, 0, 0, 331, 4))],
             0x3800: [(0x3700, b"\0"), (0x3800, POE_RECOVERY)],
+            0x3900: [(0x3900, b"\1\0"), (0x3900, b"\2\1")],
             0x4000: [(0x4000, bytes([1, 1, 6]) + struct.pack(">4I", 10, 0, 2**32 - 1, 3))],
         }
         self.refused = {}
@@ -130,7 +131,9 @@ class FakeSwitch:
                 for i, (row, old) in enumerate(rows):
                     if row == kind == 0x1000 and old[0] == value[0]:
                         rows[i] = row, value[:4] + old[4:5] + value[5:6] + old[6:]
-                    elif row == kind == 0x3600 and old[0] == value[0]:
+                    elif row == kind == 0x3800:
+                        rows[i] = row, value[:13] + old[13:19] + value[13:]
+                    elif row == kind in (0x3600, 0x3900) and old[0] == value[0]:
                         rows[i] = row, value + old[len(value):]
         return 0, []
 
@@ -169,6 +172,7 @@ class SwitchTest(unittest.TestCase):
                          ("auto", "short-circuit", None))
         self.assertIs(snapshot.poe_recovery_enabled, False)
         self.assertEqual(snapshot.poe_recovery_ports[0].target, "192.0.2.30")
+        self.assertEqual(snapshot.poe_extended, {1: False, 2: True})
         self.assertIs(snapshot.led, True)
 
     def test_missing_features_are_remembered(self):
@@ -198,6 +202,28 @@ class SwitchTest(unittest.TestCase):
         self.assertIs(switch.read().poe_ports[0].enabled, False)
         with self.assertRaises(ValueError):
             switch.set_poe_port(9, enabled=False)
+
+    def test_changes_keep_settings_the_library_does_not_know(self):
+        self.fake.tables[0x1000] = [(0x1000, bytes([1, 1, 0, 9, 6, 7, 1]))]
+        self.fake.tables[0x3600] = [(0x3600, bytes([1, 1, 8, 2, 88]) + bytes(9))]
+        row = bytes([1, 0, 0, 0, 0]) + struct.pack(">7HB", 5, 900, 0, 1, 0, 0, 0, 1)
+        self.fake.tables[0x3800] = [(0x3800, row)]
+        switch = self.connect()
+        switch.set_port(1, enabled=False)
+        switch.set_port(1, speed="100-full")
+        switch.set_poe_port(1, enabled=False)
+        switch.set_poe_recovery_port(1, interval_s=60)
+        switch.set_poe_recovery_port(1, target="10.0.1.0")
+        switch.set_poe_extended(2, False)
+        timing = struct.pack(">4HB", 5, 60, 0, 1, 1)
+        self.assertEqual(self.fake.writes, [
+            {0x1000: bytes([1, 0, 0, 9, 0, 7, 0])},
+            {0x1000: bytes([1, 0, 0, 5, 0, 0, 0])},
+            {0x3600: bytes([1, 0, 8, 2, 88])},
+            {0x3800: bytes([1, 0, 0, 0, 0]) + timing},
+            {0x3800: bytes([1, 10, 0, 1, 0]) + timing},
+            {0x3900: b"\2\0"},
+        ])
 
     def test_actions(self):
         switch = self.connect()

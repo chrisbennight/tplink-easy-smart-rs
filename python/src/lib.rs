@@ -9,7 +9,9 @@ use easy_smart::{
         Session, TokenlessReader,
     },
     maintenance::CableTest,
-    poe, switching, system,
+    poe,
+    switching::{self, Switching},
+    system,
 };
 use pyo3::{
     create_exception,
@@ -143,13 +145,6 @@ impl Link<'_> {
         Ok(snapshot.ports)
     }
 
-    async fn port(&mut self, port: u8) -> PyResult<Port> {
-        let mut ports = self.ports().await.map_err(failure)?.into_iter();
-        ports
-            .find(|row| row.port == port)
-            .ok_or_else(|| invalid("the switch has no such port"))
-    }
-
     async fn change(
         &mut self,
         records: &[Record<'_>],
@@ -191,12 +186,25 @@ impl Link<'_> {
         }
         Err(invalid(missing))
     }
+
+    /// Use the current settings of one Ethernet port.
+    async fn port<T>(&mut self, port: u8, take: impl Fn(Switching<'_>) -> T) -> PyResult<T> {
+        let selector = switching::Query::Ports.record();
+        self.row(selector, "the switch has no such port", |reading| {
+            let Reading::Switching(current @ Switching::Port { port: row, .. }) = reading else {
+                return None;
+            };
+            (row == port).then(|| take(current))
+        })
+        .await
+    }
 }
 
 /// Tables a switch may lack. A read of 4000 returns the packet counters.
-const OPTIONAL: [u16; 4] = [
+const OPTIONAL: [u16; 5] = [
     poe::Query::Power as u16,
     poe::Query::Recovery as u16,
+    poe::Query::Extend as u16,
     0x4000,
     system::Query::Led as u16,
 ];
@@ -377,17 +385,24 @@ impl Switch {
         speed: Option<&str>,
         flow_control: Option<bool>,
     ) -> PyResult<()> {
+        let speed = speed
+            .map(|name| {
+                let known = SPEEDS.iter().find(|row| row.1 == name);
+                known
+                    .map(|row| row.0)
+                    .ok_or_else(|| invalid("unknown speed"))
+            })
+            .transpose()?;
+        let update = switching::PortUpdate {
+            enabled,
+            speed,
+            flow: flow_control,
+        };
         self.run(py, async |link| {
-            let current = link.port(port).await?;
-            let speed = speed.unwrap_or(&current.speed);
-            let (Some(enabled), Some(speed), Some(flow)) = (
-                enabled.or(current.enabled),
-                SPEEDS.iter().find(|row| row.1 == speed).map(|row| row.0),
-                flow_control.or(current.flow_control),
-            ) else {
-                return Err(invalid("unknown speed, or an unreadable current setting"));
-            };
-            let change = switching::Change::port(port, enabled, speed, flow).map_err(invalid)?;
+            let change = link
+                .port(port, |row| switching::Change::update_port(row, update))
+                .await?
+                .map_err(invalid)?;
             link.change(&change.records(), change.selector(), |r| change.matches(r))
                 .await
         })
@@ -493,6 +508,12 @@ impl Switch {
         })
     }
 
+    fn set_poe_extended(&self, py: Python<'_>, port: u8, enabled: bool) -> PyResult<()> {
+        self.run(py, async |link| {
+            link.change_poe(poe::Change::extend(port, enabled)).await
+        })
+    }
+
     fn set_led(&self, py: Python<'_>, enabled: bool) -> PyResult<()> {
         self.run(py, async |link| {
             let change = system::Change::led(enabled);
@@ -522,7 +543,7 @@ impl Switch {
 
     fn cable_test(&self, py: Python<'_>, port: u8) -> PyResult<CableResult> {
         self.run(py, async |link| {
-            link.port(port).await?;
+            link.port(port, |_| ()).await?;
             let test = CableTest::new(port, port).ok_or_else(|| invalid("invalid port"))?;
             // TP-Link's own utility waits this long for a result.
             let wait = link.wait.max(Duration::from_secs(7));
