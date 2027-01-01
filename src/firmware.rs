@@ -280,7 +280,7 @@ impl<'a> Upgrade<'a> {
             return Err(Error::Deadline);
         }
         timeout_at(end, async {
-            let local = client.firmware_interface().map_err(|_| Error::Target)?;
+            let local = client.firmware_interface();
             let upload = web.multipart(&self.image)?;
             let mask = check(client, session, target, local, timeout).await?;
             self.image.check_flags(client, target, local, mask).await?;
@@ -373,7 +373,7 @@ impl<'a> Upgrade<'a> {
         {
             return Err(Error::Target);
         }
-        let local = client.firmware_interface().map_err(|_| Error::Target)?;
+        let local = client.firmware_interface();
         let target = Target {
             device,
             hardware: previous.hardware,

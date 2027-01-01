@@ -8,7 +8,7 @@ use crate::{
 };
 use std::{
     fmt, io,
-    net::{SocketAddr, SocketAddrV4},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::Arc,
     time::Duration,
 };
@@ -129,6 +129,7 @@ impl std::error::Error for Error {}
 /// Dropping an operation cancels its wait. There are no retries or background tasks.
 pub struct Client<'a> {
     identity: Arc<()>,
+    interface: Ipv4Addr,
     socket: UdpSocket,
     drain: std::net::UdpSocket,
     host: [u8; 6],
@@ -138,7 +139,8 @@ pub struct Client<'a> {
 }
 
 impl<'a> Client<'a> {
-    /// Bind the chosen interface address, normally on client port 29809.
+    /// Identify the local interface by its address, normally with client port 29809.
+    /// The socket listens on that port on every local IPv4 address.
     pub fn bind(local: SocketAddrV4, host: [u8; 6], static_key: &'a [u8]) -> io::Result<Self> {
         if local.ip().is_unspecified() {
             return Err(io::Error::new(
@@ -149,13 +151,16 @@ impl<'a> Client<'a> {
         wire::apply_static(static_key, &mut [])?;
         // Tokio can report WouldBlock until the reactor signals readiness,
         // even when a stale packet is queued. Drain the same socket directly.
-        let drain = std::net::UdpSocket::bind(local)?;
+        // Switches can answer to 255.255.255.255, which Linux does not deliver
+        // to a socket bound to one interface address.
+        let drain = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, local.port()))?;
         drain.set_nonblocking(true)?;
         drain.set_broadcast(true)?;
         let socket = UdpSocket::from_std(drain.try_clone()?)?;
         let counter = getrandom::u32().map_err(io::Error::other)? % 1000;
         Ok(Self {
             identity: Arc::new(()),
+            interface: *local.ip(),
             socket,
             drain,
             host,
@@ -387,7 +392,7 @@ fn deadline(duration: Duration) -> io::Result<Instant> {
 #[cfg(test)]
 #[tokio::test]
 async fn discards_reply_queued_before_sequence_reuse() {
-    let local = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
+    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
     let peer = UdpSocket::bind(local).await.unwrap();
     let SocketAddr::V4(address) = peer.local_addr().unwrap() else {
         unreachable!()
@@ -400,7 +405,8 @@ async fn discards_reply_queued_before_sequence_reuse() {
     let mut reply = wire::request(mac, client.host, seq, &[], 0, false).unwrap();
     reply[1] = 2;
     wire::apply_static(&key, &mut reply).unwrap();
-    peer.send_to(&reply, client.socket.local_addr().unwrap())
+    let port = client.socket.local_addr().unwrap().port();
+    peer.send_to(&reply, (Ipv4Addr::LOCALHOST, port))
         .await
         .unwrap();
 
