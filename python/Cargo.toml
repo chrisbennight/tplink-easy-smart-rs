@@ -1,0 +1,22 @@
+[package]
+name = "tplink-easy-smart-python"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/chrisbennight/tplink-easy-smart-rs"
+description = "Python bindings for TP-Link Easy Smart switches"
+publish = false
+
+[lib]
+name = "tplink_easy_smart"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+easy_smart = { package = "tplink-easy-smart", path = ".." }
+pyo3 = { version = "0.30.1", features = ["abi3-py314"] }
+tokio = { version = "1", features = ["rt"] }
