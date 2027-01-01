@@ -20,11 +20,12 @@ use tokio::{
 mod action;
 mod session;
 pub use action::{Acknowledgement, Action};
-pub use session::Session;
+pub use session::{Session, TokenlessReader};
 
 /// A fresh provider for one protected session. This crate includes no
 /// implementation of TP-Link's proprietary packet transformation.
-/// Keep its internal key private and avoid logging any packet data.
+/// Keep its internal state private and clear it on drop. The provider
+/// owns that cleanup. Avoid logging packet data or credentials.
 pub trait SessionProtection: Send + Sync {
     /// The nonempty value of record 0210 prepared for this device profile.
     fn setup_value(&self) -> &[u8];
@@ -65,6 +66,10 @@ pub struct Packet {
 }
 
 impl Packet {
+    fn token(&self) -> u16 {
+        u16::from_be_bytes([self.bytes[26], self.bytes[27]])
+    }
+
     pub fn reply(&self) -> Result<ReadReply<'_>, DecodeError> {
         ReadReply::parse(&self.bytes, self.sequence, Some(self.device.mac))
     }

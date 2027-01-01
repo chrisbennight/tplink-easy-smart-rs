@@ -10,7 +10,9 @@ use tokio::{net::UdpSocket, time::timeout};
 use tplink_easy_smart::{
     DecodeError, Record,
     account::Replacement,
-    client::{Acknowledgement, Action, Client, Device, Error, Session, SessionProtection},
+    client::{
+        Acknowledgement, Action, Client, Device, Error, Session, SessionProtection, TokenlessReader,
+    },
     maintenance::{BackupProfile, CableTest, Condition, RestoreDevice},
     switching::Change,
 };
@@ -569,6 +571,11 @@ const OFFER: &[u8] = &[0; 10];
 
 impl Peer {
     async fn control(&self, token: u16, value: &[u8], status: i32) {
+        let (addr, packet) = self.control_reply(token, value, status).await;
+        self.reply(addr, &packet).await;
+    }
+
+    async fn control_reply(&self, token: u16, value: &[u8], status: i32) -> (SocketAddr, Vec<u8>) {
         let (addr, mut packet) = self.receive().await;
         assert_eq!(packet[1], 3);
         assert!(packet[26..28] == token.to_be_bytes());
@@ -581,7 +588,26 @@ impl Peer {
         packet[20..22].copy_from_slice(&36u16.to_be_bytes());
         packet[26..28].copy_from_slice(&(token + 1).to_be_bytes());
         packet.extend([255, 255, 0, 0]);
-        self.reply(addr, &packet).await;
+        (addr, packet)
+    }
+
+    async fn tokenless(&mut self, client: &mut Client<'_>) -> TokenlessReader<'static> {
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).unwrap();
+        let provider = TestProvider {
+            offer: OFFER,
+            key: Some(key),
+        };
+        let device = self.device;
+        let (reader, ()) = tokio::join!(
+            TokenlessReader::open(client, device, provider, WAIT),
+            async {
+                let (addr, packet) = self.control_reply(0, OFFER, 4098).await;
+                self.key = key;
+                self.reply(addr, &packet).await;
+            }
+        );
+        reader.unwrap()
     }
 
     async fn assert_quiet(&self) {
@@ -707,5 +733,127 @@ async fn setup_ack_without_a_successful_token_read_never_sends_credentials_or_cl
         result,
         Err(Error::Reply(DecodeError::DeviceError(4098)))
     ));
+    peer.assert_quiet().await;
+}
+
+#[tokio::test]
+async fn tokenless_profile_requires_the_correct_protected_setup_reply() {
+    let mut peer = Peer::new().await;
+    let static_key = peer.key;
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).unwrap();
+    let provider = TestProvider {
+        offer: OFFER,
+        key: Some(key),
+    };
+    let mut client = Client::bind(LOCAL, HOST, &static_key).unwrap();
+    let device = peer.device;
+    let (result, ()) = tokio::join!(
+        TokenlessReader::open(&mut client, device, provider, WAIT),
+        async {
+            let (addr, mut packet) = peer.control_reply(0, OFFER, 4098).await;
+            // Neither a static success nor an old protected success can
+            // override the matching protected rejection.
+            peer.reply(addr, &packet).await;
+            peer.key = key;
+            packet[15] ^= 1;
+            peer.reply(addr, &packet).await;
+            packet[15] ^= 1;
+            packet[16..20].copy_from_slice(&0i32.to_be_bytes());
+            peer.reply(addr, &packet).await;
+        }
+    );
+    assert!(
+        matches!(result, Err(Error::Unconfirmed(e)) if matches!(*e, Error::Reply(DecodeError::UnexpectedSessionStatus(0))))
+    );
+    peer.assert_quiet().await;
+}
+
+#[tokio::test]
+async fn tokenless_reads_and_verified_writes_share_the_original_channel() {
+    let mut peer = Peer::new().await;
+    let static_key = peer.key;
+    let mut client = Client::bind(LOCAL, HOST, &static_key).unwrap();
+    let mut other = Client::bind(LOCAL, HOST, &static_key).unwrap();
+    let mut reader = peer.tokenless(&mut client).await;
+    let desired = Change::loop_prevention(true);
+    let writes = desired.records();
+    let readback = [desired.selector()];
+    assert!(
+        matches!(reader.read(&mut other, readback[0], WAIT).await, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+    );
+    let (result, ()) = tokio::join!(
+        reader.read(&mut client, readback[0], WAIT),
+        peer.step(0, SELECT, DISABLED, None, 0)
+    );
+    assert!(!desired.matches(&result.unwrap().reply().unwrap()).unwrap());
+    let secret = ephemeral();
+    let mut session = reader.with_credentials(&secret[0], &secret[1]);
+    for (socket, selectors) in [
+        (&mut other, readback.as_slice()),
+        (&mut client, &[readback[0]; 2][..]),
+    ] {
+        let result = session
+            .change(socket, &writes, selectors, WAIT, |_| Ok(true))
+            .await;
+        assert!(
+            matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+        );
+    }
+    // Every synthetic reply contains a nonzero token. Ignore it on this profile.
+    let (result, ()) = tokio::join!(
+        session.change(&mut client, &writes, &readback, WAIT, |r| desired
+            .matches(r)),
+        async {
+            peer.step(0, SET, &[], Some(&secret), 0).await;
+            peer.step(0, SELECT, SET, None, 0).await;
+        }
+    );
+    result.unwrap();
+    assert!(
+        matches!(session.clear_device_session(&mut client, WAIT).await, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Unsupported)
+    );
+    peer.assert_quiet().await;
+}
+
+#[tokio::test]
+async fn tokenless_cancelled_write_and_displaced_session_do_not_trigger_replay() {
+    let mut peer = Peer::new().await;
+    let static_key = peer.key;
+    let mut client = Client::bind(LOCAL, HOST, &static_key).unwrap();
+    let secret = ephemeral();
+    let mut session = peer
+        .tokenless(&mut client)
+        .await
+        .with_credentials(&secret[0], &secret[1]);
+    let desired = Change::loop_prevention(true);
+    let writes = desired.records();
+    let readback = [desired.selector()];
+    tokio::select! {
+        _ = session.change(&mut client, &writes, &readback, WAIT, |_| Ok(true)) => panic!("no acknowledgement sent"),
+        _ = peer.check_request(0, SET, Some(&secret)) => {}
+    }
+    assert!(session.pending_change());
+    assert!(matches!(
+        session
+            .change(&mut client, &writes, &readback, WAIT, |_| Ok(true))
+            .await,
+        Err(Error::PendingChange)
+    ));
+    let (result, ()) = tokio::join!(
+        session.read(&mut client, &readback, Duration::from_millis(250)),
+        async {
+            let (addr, mut packet) = peer.check_request(0, SELECT, None).await;
+            // A different client has replaced the session on the switch.
+            getrandom::fill(&mut peer.key).unwrap();
+            packet.extend(SET);
+            packet.extend([255, 255, 0, 0]);
+            let len = packet.len() as u16;
+            packet[20..22].copy_from_slice(&len.to_be_bytes());
+            peer.reply(addr, &packet).await;
+        }
+    );
+    assert!(matches!(result, Err(Error::Timeout)));
+    assert!(session.pending_change());
     peer.assert_quiet().await;
 }

@@ -11,6 +11,148 @@ const TOKEN: Record<'static> = Record {
     value: &[],
 };
 
+fn check_owner(owner: &Arc<()>, client: &Client<'_>) -> Result<(), Error> {
+    if !Arc::ptr_eq(owner, &client.identity) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session belongs to another client",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn offer(provider: &dyn SessionProtection) -> io::Result<&[u8]> {
+    let value = provider.setup_value();
+    if value.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty session offer",
+        ));
+    }
+    Ok(value)
+}
+
+// The request is always static. On SG108E V6 the reply is already
+// protected, so select its envelope before the first receive.
+async fn control(
+    client: &mut Client<'_>,
+    device: Device,
+    value: &[u8],
+    reply: Scope<'_>,
+    end: Instant,
+) -> Result<u16, Error> {
+    let request = Scope {
+        token: reply.token,
+        protection: None,
+    };
+    let seq = client
+        .send(
+            device.address,
+            Some(device.mac),
+            &[Record {
+                kind: 0x0210,
+                value,
+            }],
+            request,
+            true,
+            end,
+        )
+        .await?;
+    let packet = client
+        .receive(
+            device.address,
+            Some(device.mac),
+            seq,
+            ReplyKind::SessionControl,
+            reply,
+            end,
+        )
+        .await
+        .map_err(Error::unconfirmed)?
+        .ok_or_else(|| Error::Timeout.unconfirmed())?;
+    Ok(packet.token())
+}
+
+/// Protected read access on the tokenless SG108E V6 profile.
+/// Setup can displace another client. Arrange exclusive access first.
+/// Dropping this handle releases only local state.
+///
+/// ```
+/// use std::time::Duration;
+/// use tplink_easy_smart::{switching::Query, client::{Client, Device, Error, Packet,
+///     SessionProtection, TokenlessReader}};
+///
+/// async fn read_ports(client: &mut Client<'_>, device: Device,
+///     provider: impl SessionProtection) -> Result<Packet, Error> {
+///     let wait = Duration::from_secs(3);
+///     let mut reader = TokenlessReader::open(client, device, provider, wait).await?;
+///     reader.read(client, Query::Ports.record(), wait).await
+/// }
+/// ```
+pub struct TokenlessReader<'a> {
+    owner: Arc<()>,
+    device: Device,
+    provider: Box<dyn SessionProtection + 'a>,
+}
+
+impl<'a> TokenlessReader<'a> {
+    /// Send a single setup offer and require a protected acknowledgement.
+    /// Failure after transmission may leave the device locked.
+    pub async fn open(
+        client: &mut Client<'_>,
+        device: Device,
+        provider: impl SessionProtection + 'a,
+        timeout: Duration,
+    ) -> Result<Self, Error> {
+        let end = deadline(timeout)?;
+        let scope = Scope {
+            token: 0,
+            protection: Some(&provider),
+        };
+        control(client, device, offer(&provider)?, scope, end).await?;
+        Ok(Self {
+            owner: Arc::clone(&client.identity),
+            device,
+            provider: Box::new(provider),
+        })
+    }
+
+    /// Read one selector without sending account fields.
+    pub async fn read(
+        &mut self,
+        client: &mut Client<'_>,
+        selector: Record<'_>,
+        timeout: Duration,
+    ) -> Result<Packet, Error> {
+        check_owner(&self.owner, client)?;
+        let scope = Scope {
+            token: 0,
+            protection: Some(self.provider.as_ref()),
+        };
+        client
+            .get(self.device, &[selector], scope, deadline(timeout)?)
+            .await
+    }
+
+    /// Attach credentials for subsequent SET requests. This sends no
+    /// login and makes no claim about account acceptance.
+    pub fn with_credentials<'b>(self, username: &'b CStr, password: &'b CStr) -> Session<'b>
+    where
+        'a: 'b,
+    {
+        Session {
+            owner: self.owner,
+            device: self.device,
+            username,
+            password,
+            token: None,
+            protection: Some(self.provider),
+            pending: false,
+        }
+    }
+}
+
 /// A device-bound session. The caller owns both NUL-terminated
 /// credential strings. Dropping this value only releases local state.
 pub struct Session<'a> {
@@ -18,7 +160,8 @@ pub struct Session<'a> {
     device: Device,
     username: &'a CStr,
     password: &'a CStr,
-    token: u16,
+    // None means this profile never requests or echoes a token.
+    token: Option<u16>,
     protection: Option<Box<dyn SessionProtection + 'a>>,
     pending: bool,
 }
@@ -38,7 +181,7 @@ impl<'a> Session<'a> {
         Self::start(client, device, username, password, None, deadline(timeout)?).await
     }
 
-    /// Set up a fresh protected session on a compatible switch. The setup
+    /// Set up a protected session with static control replies and a token. The setup
     /// may displace another client. Arrange exclusive access before use.
     /// Only a successful protected token read permits credential transmission.
     /// Failure or cancellation can leave the device locked. No automatic
@@ -75,20 +218,15 @@ impl<'a> Session<'a> {
             device,
             username,
             password,
-            token: 0,
+            token: Some(0),
             protection: None,
             pending: false,
         };
         let credentials = session.credentials();
         if let Some(provider) = protection {
             wire::validate(&credentials)?;
-            let offer = provider.setup_value();
-            if offer.is_empty() {
-                return Err(
-                    io::Error::new(io::ErrorKind::InvalidInput, "empty session offer").into(),
-                );
-            }
-            session.control(client, offer, end).await?;
+            let value = offer(provider.as_ref())?;
+            session.token = Some(control(client, device, value, session.scope(), end).await?);
             session.protection = Some(provider);
         }
         let seq = session.send(client, &credentials, end).await?;
@@ -98,7 +236,7 @@ impl<'a> Session<'a> {
 
     fn scope(&self) -> Scope<'_> {
         Scope {
-            token: self.token,
+            token: self.token.unwrap_or_default(),
             protection: self.protection.as_deref(),
         }
     }
@@ -108,7 +246,8 @@ impl<'a> Session<'a> {
     /// requests, so another client could take over in between.
     /// This consumes the local session even on error. Inspect any pending
     /// change first. A pending change prevents sending the clear request.
-    /// Static sessions have no remote release. Drop them locally.
+    /// Static and tokenless sessions have no supported remote release.
+    /// Drop them locally.
     pub async fn clear_device_session(
         mut self,
         client: &mut Client<'_>,
@@ -118,37 +257,23 @@ impl<'a> Session<'a> {
         if self.pending {
             return Err(Error::PendingChange);
         }
+        self.require_token_profile()?;
         if self.protection.is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "no protected session").into());
         }
         self.get(client, &[TOKEN], end).await?;
         self.protection = None;
-        self.control(client, &[], end).await
+        control(client, self.device, &[], self.scope(), end).await?;
+        Ok(())
     }
 
-    // Setup and clear share a static envelope and a special success status.
-    async fn control(
-        &mut self,
-        client: &mut Client<'_>,
-        value: &[u8],
-        end: Instant,
-    ) -> Result<(), Error> {
-        let seq = client
-            .send(
-                self.device.address,
-                Some(self.device.mac),
-                &[Record {
-                    kind: 0x0210,
-                    value,
-                }],
-                self.scope(),
-                true,
-                end,
-            )
-            .await?;
-        self.next(client, seq, ReplyKind::SessionControl, end)
-            .await
-            .map_err(Error::unconfirmed)?;
+    fn require_token_profile(&self) -> io::Result<()> {
+        if self.token.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "operation is unverified for the tokenless profile",
+            ));
+        }
         Ok(())
     }
 
@@ -160,6 +285,7 @@ impl<'a> Session<'a> {
     }
 
     /// Replace the account once using the SG1024DE V7 reference format.
+    /// The tokenless profile does not support this operation.
     /// This consumes the old session, including on cancellation or failure.
     /// Arrange recovery first. Confirm an acknowledgement with a fresh login.
     /// If interrupted after transmission, treat the outcome as unknown.
@@ -169,6 +295,7 @@ impl<'a> Session<'a> {
         replacement: &Replacement<'_>,
         timeout: Duration,
     ) -> Result<Acknowledgement, Error> {
+        self.require_token_profile()?;
         let records = replacement.records(self.username, self.password);
         self.submit_request(client, &records, deadline(timeout)?)
             .await?;
@@ -304,7 +431,7 @@ impl<'a> Session<'a> {
             )
             .into());
         }
-        wire::validate(readback)?;
+        self.validate_read(readback)?;
         self.submit(client, changes, end).await?;
         let result = async {
             let packet = self.get(client, readback, end).await?;
@@ -350,23 +477,27 @@ impl<'a> Session<'a> {
             .map_err(Error::unconfirmed)
     }
 
+    fn validate_read(&self, records: &[Record<'_>]) -> io::Result<()> {
+        if self.token.is_none() && records.len() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this profile requires one selector per read",
+            ));
+        }
+        wire::validate(records)?;
+        Ok(())
+    }
+
     async fn get(
         &mut self,
         client: &mut Client<'_>,
         records: &[Record<'_>],
         end: Instant,
     ) -> Result<Packet, Error> {
-        // After setup, bind token requests to the session's
-        // original socket even when two networks use the same addresses.
-        if !Arc::ptr_eq(&self.owner, &client.identity) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "session belongs to another client",
-            )
-            .into());
-        }
+        check_owner(&self.owner, client)?;
+        self.validate_read(records)?;
         let packet = client.get(self.device, records, self.scope(), end).await?;
-        self.token = u16::from_be_bytes([packet.bytes[26], packet.bytes[27]]);
+        self.token = self.token.map(|_| packet.token());
         Ok(packet)
     }
 
@@ -377,7 +508,11 @@ impl<'a> Session<'a> {
         end: Instant,
     ) -> Result<u16, Error> {
         wire::validate(records)?;
-        self.get(client, &[TOKEN], end).await?;
+        if self.token.is_some() {
+            self.get(client, &[TOKEN], end).await?;
+        } else {
+            check_owner(&self.owner, client)?;
+        }
         client
             .send(
                 self.device.address,
@@ -408,7 +543,7 @@ impl<'a> Session<'a> {
             )
             .await?
             .ok_or(Error::Timeout)?;
-        self.token = u16::from_be_bytes([packet.bytes[26], packet.bytes[27]]);
+        self.token = self.token.map(|_| packet.token());
         Ok(packet)
     }
 }

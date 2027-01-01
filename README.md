@@ -8,7 +8,7 @@ The [UDP client](docs/transport.md) supports discovery, reads, static
 sessions, changes with readback, configuration downloads and
 [maintenance actions](docs/transport.md#maintenance-actions). Supply the
 static protocol key. [Protected sessions](docs/transport.md#protected-sessions)
-also require a caller-supplied provider. The crate includes no native
+with or without a token require a caller-supplied provider. The crate includes no native
 provider for the proprietary packet format. The [device profiles](docs/profiles.md) describe the
 utility's screen choices. Native device checks are pending.
 
