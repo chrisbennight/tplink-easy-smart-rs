@@ -26,6 +26,12 @@ jobs:
       - run: cargo doc --locked --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
+      - run: cargo install cargo-about --version 0.9.3 --locked --features cli
+      - name: Check the license texts of the Rust packages in the wheels
+        working-directory: python
+        run: |
+          cargo about generate --locked --fail about.hbs -o THIRD-PARTY-RUST.txt
+          git diff --exit-code THIRD-PARTY-RUST.txt
 
   wheels:
     name: Wheels

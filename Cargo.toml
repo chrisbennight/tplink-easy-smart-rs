@@ -10,7 +10,7 @@ description = "Rust library for interoperability with TP-Link Easy Smart switche
 members = ["python"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 
 [lints.rust]
 unsafe_code = "forbid"
