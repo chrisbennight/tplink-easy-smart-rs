@@ -83,6 +83,21 @@ with auto or 1000 Mbps full duplex. It refuses half duplex on an aggregated
 port. Group 1 takes two to four ports from 1–4 and group 2 from 5–8 on
 that profile. Other devices need separate checks.
 
+### Aggregation and mirror restrictions
+
+For devices following the [utility guide](https://www.tp-link.com/us/document/13823/)
+page 35, use `Change::utility_aggregation` and `Change::utility_mirror`.
+A link aggregation group (LAG) takes two to four members. Before creating
+or updating it, read 4100 and exclude the mirror destination and both
+source masks. A zero mask removes the group without this check. Before
+enabling a mirror, read 1000 and check that each selected port has group
+zero. Always use current replies from the SET target and serialize writers.
+
+The guide recommends configuring aggregation first and matching both
+ends for port count, speed, duplex, flow control and QoS. Check the
+specific switch for group ranges. The lower-level `aggregation` and
+`mirror` encoders leave profile constraints to the caller.
+
 ## Traffic changes
 
 The [TL-SG108E V6 notes](https://github.com/davidlukac/escp-go/blob/b1cdc4aefc0262572bda1e894aec94c850627653/PROTOCOL.md#settings-tlvs)
