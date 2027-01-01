@@ -26,6 +26,10 @@ listens on all local IPv4 addresses. The address given to `Client::bind`
 still identifies the interface and is used by firmware upload for its web
 connection.
 
+Because the OS picks the source address for every outgoing request, a host
+with multiple addresses on the same subnet might send from a different
+address than the one passed to `Client::bind`.
+
 Only one client on a host can use a given port, even if different interfaces
 are specified. A single client can serve multiple switches in turn.
 

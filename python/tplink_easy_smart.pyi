@@ -1,24 +1,32 @@
 """Blocking access to TP-Link Easy Smart switches."""
 
-from typing import Literal, final
+from typing import Literal, Self, final
 
-type Speed = Literal["auto", "10-half", "10-full", "100-half", "100-full", "1000-full"]
-type Priority = Literal["high", "middle", "low"]
+type _Speed = Literal["auto", "10-half", "10-full", "100-half", "100-full", "1000-full"]
+type _Priority = Literal["high", "middle", "low"]
 
 class EasySmartError(Exception):
     """Base class for failures while talking to a switch."""
 
 class SwitchTimeoutError(EasySmartError):
-    """The switch did not answer. No change was sent."""
+    """The switch did not answer in time. A change that raises this was never sent."""
 
 class LoginError(EasySmartError):
-    """The switch refused the login, usually because of the credentials."""
+    """The switch refused the login, usually because of the credentials.
+
+    A tokenless session has no login step. Wrong credentials first appear
+    there as an UnconfirmedError with a status.
+    """
 
 class UnconfirmedError(EasySmartError):
     """The change or action was sent but may or may not have been applied.
 
     Call Switch.read() to find out. Nothing is ever sent again automatically.
     """
+
+    status: int | None
+    """Code from a switch that refused the change or the read that checks it.
+    None when no usable answer arrived."""
 
 @final
 class SwitchInfo:
@@ -36,13 +44,13 @@ class SwitchInfo:
 
 @final
 class Port:
-    number: int
+    port: int
     enabled: bool | None
     speed: str
-    """Configured Speed, or "unknown-N"."""
+    """Configured setting, as accepted by set_port, or "unknown-N"."""
     flow_control: bool | None
     link: str
-    """"down", a Speed, or "unknown-N"."""
+    """"down", a speed, or "unknown-N"."""
     link_mbps: int | None
     """None when the link is down or its code is unknown."""
     flow_control_active: bool | None
@@ -70,6 +78,7 @@ class PoePort:
     port: int
     enabled: bool | None
     priority: str
+    """"high", "middle", "low" or "unknown-N"."""
     limit_w: float | Literal["auto"] | None
     """None for an unknown limit code."""
     status: str
@@ -96,7 +105,7 @@ class PoeRecoveryPort:
 
 @final
 class Snapshot:
-    """One poll. None means the switch does not have the feature."""
+    """One poll. None means the switch lacks the feature or sent an unknown code."""
 
     info: SwitchInfo
     ports: list[Port]
@@ -111,15 +120,22 @@ class Snapshot:
 class CableResult:
     port: int
     condition: str
+    """"no-result", "normal", "open", "short", "open-and-short",
+    "cross-cable" or "unknown-N"."""
     distance: int | None
     """Raw value from the switch. Its unit is not confirmed."""
 
 @final
 class Switch:
-    """Settings for one switch. Holds no open socket or session."""
+    """Settings for one switch. Holds no open socket or session.
 
-    def __init__(
-        self,
+    The first read finds out which optional tables the switch has, which can
+    take longer. Later reads skip the missing ones. Create a new Switch to
+    look again. Calls block and take turns within the process.
+    """
+
+    def __new__(
+        cls,
         address: str,
         mac: str,
         *,
@@ -133,14 +149,17 @@ class Switch:
         timeout: float = 3.0,
         port: int = 29808,
         local_port: int = 29809,
-    ) -> None: ...
+    ) -> Self:
+        """Pass an offer with token and tokenless sessions only. MAC addresses
+        use colons. The timeout is in seconds and applies to each request."""
+
     def read(self) -> Snapshot: ...
     def set_port(
         self,
         port: int,
         *,
         enabled: bool | None = None,
-        speed: Speed | None = None,
+        speed: _Speed | None = None,
         flow_control: bool | None = None,
     ) -> None: ...
     def set_poe_port(
@@ -148,7 +167,7 @@ class Switch:
         port: int,
         *,
         enabled: bool | None = None,
-        priority: Priority | None = None,
+        priority: _Priority | None = None,
         limit_w: float | Literal["auto"] | None = None,
     ) -> None: ...
     def set_poe_budget(self, limit_w: float) -> None: ...
@@ -165,9 +184,13 @@ class Switch:
         break_s: int | None = None,
     ) -> None: ...
     def set_led(self, enabled: bool) -> None: ...
-    def restart(self, *, save: bool) -> None: ...
+    def restart(self, *, save: bool) -> None:
+        """Restart, either saving the current settings first or not."""
+
     def clear_counters(self) -> None: ...
-    def cable_test(self, port: int) -> CableResult: ...
+    def cable_test(self, port: int) -> CableResult:
+        """Test one port. Its link can drop, and the call can take 7 seconds."""
+
 
 def discover(
     interface: str,

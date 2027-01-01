@@ -42,7 +42,16 @@ fn failure(error: Error) -> PyErr {
     let message = error.to_string();
     match error {
         Error::Timeout => SwitchTimeoutError::new_err(message),
-        Error::Unconfirmed(_) => UnconfirmedError::new_err(message),
+        Error::Unconfirmed(inner) => {
+            let status = match *inner {
+                Error::Reply(DecodeError::DeviceError(code)) => Some(code),
+                _ => None,
+            };
+            let error = UnconfirmedError::new_err(message);
+            Python::attach(|py| error.value(py).setattr("status", status))
+                .err()
+                .unwrap_or(error)
+        }
         Error::Io(e) if e.kind() == io::ErrorKind::InvalidInput => invalid(message),
         _ => EasySmartError::new_err(message),
     }
@@ -62,15 +71,11 @@ fn login_failure(error: Error) -> PyErr {
 }
 
 fn mac(text: &str) -> PyResult<[u8; 6]> {
-    let parts: Vec<u8> = text
-        .split([':', '-'])
-        .filter(|part| part.len() == 2)
-        .map_while(|part| u8::from_str_radix(part, 16).ok())
-        .collect();
-    match parts.try_into() {
-        Ok(mac) if text.len() == 17 => Ok(mac),
-        _ => Err(invalid("expected a MAC address such as 02:00:00:00:00:01")),
-    }
+    text.split(':')
+        .map(|part| u8::from_str_radix(part, 16).ok())
+        .collect::<Option<Vec<_>>>()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| invalid("expected a MAC address such as 02:00:00:00:00:01"))
 }
 
 fn endpoint(ip: &str, port: u16) -> PyResult<SocketAddrV4> {

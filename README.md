@@ -24,6 +24,10 @@ A current-thread `#[tokio::main(flavor = "current_thread")]` application
 needs Tokio features `rt`, `macros`, `net` and `time`. See
 [third-party notices](THIRD-PARTY-NOTICES.md) for attribution.
 
+## Python
+
+The [Python bindings](python/README.md) handle discovery, polling, and port and PoE control. Releases include Linux wheels for Alpine and glibc on x86_64 and aarch64.
+
 ## Local checks
 
 Install [rustup](https://rustup.rs/). Cargo uses the toolchain selected by
@@ -31,7 +35,7 @@ Install [rustup](https://rustup.rs/). Cargo uses the toolchain selected by
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features
 ```
