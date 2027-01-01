@@ -134,19 +134,47 @@ uncertain change separately before proceeding.
 Run `cargo test --locked --test client tokenless` to exercise this path
 on loopback and `cargo test --locked --doc` for the [read example](../src/client/session.rs).
 
-### Provider verification
+### Native provider
 
-The crate supplies no native provider. To reproduce the independent packet
-check with [tplink-escp 0.3.0](https://www.npmjs.com/package/tplink-escp/v/0.3.0),
-use its [public API](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/index.ts)
-offline. For each profile, call `newSessionKey()` and use
-`rsaEncryptSessionKey` with that key and the profile's modulus constant.
-The resulting setup value was 10 bytes for the small profile and 130 for
-the large one. With `assemblePacket`, the setup request was 50 or 170
-bytes and the empty reply was 36. Applying `sessionRC4` twice with the
-same key restored a synthetic 40-byte token request. The Rust loopback
-tests substitute independent streams to check the session logic. Neither
-check establishes device compatibility or covers other login sequences.
+`NativeProtection::new` prepares one offer locally. The client still needs
+the caller's static protocol key for discovery and setup. Create a fresh
+provider for every attempt, match the session entry point to the build
+and choose the offer format independently. Other implementations of
+`SessionProtection` remain supported.
+
+| OfferFormat | Value length | Advertised count | Reference |
+|---|---:|---|---|
+| GoShort | 10 bytes | Significant words, minimum one | [escp-go v0.11.0](https://github.com/davidlukac/escp-go/blob/283f1d2ec339b8ed798af5087d821b45ad27dad4/internal/wire/crypto.go) |
+| FixedShort | 10 bytes | 4 | [tplink-escp 0.3.0](https://github.com/1-TB/TPLinkSwitchLibrary/blob/c008d8100134a0c8f4446c12b552d6893cd2df2c/src/session.ts) |
+| FixedLong | 130 bytes | 64 | Same TypeScript client |
+
+The value of `0210` starts with zero and a count of 16-bit words.
+The public operation uses the reference profile's fixed device parameter.
+The resulting bytes are little-endian and occupy the full field even
+when Go reports fewer significant words. The library generates temporary
+alphanumeric material from the operating system and uses RustCrypto
+for the legacy public-key operation. The packet transform follows the
+[attributed Go implementation](../THIRD-PARTY-NOTICES.md) and starts
+afresh for each datagram. Keep offers, packet contents and credentials
+out of logs. The provider clears its owned state on drop. This legacy
+protocol provides no message integrity.
+
+Run `cargo run --locked --example native` for a local packet round trip.
+The [native tests](../src/client/native.rs) compare bytes with independent
+fixtures. To reproduce them, use the synthetic byte sequence 0 through 7
+as test input in each reference. This input is outside the production
+alphabet. For the TypeScript API use one character per byte. Compare
+`rsaEncryptSessionKey` for both parameter sizes and `sessionRC4` over each
+complete packet. Go's `RSASessionTLV` and `RC4Session` agreed on the short
+offer and both packets. All-zero synthetic input distinguishes the two
+short count conventions.
+
+The packets use version 1, host MAC `02:00:00:00:00:01`, switch MAC
+`02:00:00:00:00:02`, sequence 3 and zero optional fields. The first is
+a 40-byte operation 1 GET with an empty `1000` record. The second is a
+36-byte operation 4 acknowledgement with status 4098 and no values.
+The [loopback tests](../tests/client.rs) separately interleave token and
+tokenless changes. These comparisons establish client behavior only.
 
 ## Configuration downloads
 
