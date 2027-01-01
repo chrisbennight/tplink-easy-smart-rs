@@ -123,6 +123,33 @@ async fn discovery_delivers_multiple_switches_and_skips_incomplete_replies() {
     assert_eq!(found, [SWITCH, [2, 0, 0, 0, 0, 3]]);
 }
 
+// Linux delivers 127.255.255.255 like any interface broadcast address.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn broadcast_replies_reach_discovery_and_reads() {
+    let peer = Peer::new().await;
+    peer.socket.set_broadcast(true).unwrap();
+    let mut client = Client::bind(LOCAL, HOST, &peer.key).unwrap();
+    let broadcast = |client: SocketAddr| (Ipv4Addr::new(127, 255, 255, 255), client.port()).into();
+    let mut found = Vec::new();
+    let (result, ()) = tokio::join!(
+        client.discover(peer.device.address, Duration::from_millis(250), |p| {
+            found.push(p.device);
+        }),
+        async {
+            let (addr, p) = peer.request(true).await;
+            peer.reply(broadcast(addr), &p).await;
+        }
+    );
+    result.unwrap();
+    assert_eq!(found, [peer.device]);
+    let (result, ()) = tokio::join!(client.read(peer.device, READ, WAIT), async {
+        let (addr, p) = peer.request(false).await;
+        peer.reply(broadcast(addr), &p).await;
+    });
+    assert_eq!(result.unwrap().device, peer.device);
+}
+
 #[tokio::test]
 async fn rediscovery_waits_for_the_requested_mac_and_accepts_duplicate_replies() {
     let peer = Peer::new().await;

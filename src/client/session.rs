@@ -587,10 +587,7 @@ impl Session<'_> {
 }
 
 impl Client<'_> {
-    pub(crate) fn firmware_interface(&self) -> io::Result<std::net::Ipv4Addr> {
-        match self.socket.local_addr()? {
-            std::net::SocketAddr::V4(addr) => Ok(*addr.ip()),
-            _ => unreachable!("Client binds IPv4"),
-        }
+    pub(crate) fn firmware_interface(&self) -> std::net::Ipv4Addr {
+        self.interface
     }
 }
