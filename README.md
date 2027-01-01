@@ -7,14 +7,22 @@ tracks coverage across firmware and utility versions.
 The [UDP client](docs/transport.md) supports discovery, reads, static
 sessions, changes with readback, configuration downloads and
 [maintenance actions](docs/transport.md#maintenance-actions). Supply the
-static protocol key. [Protected sessions](docs/transport.md#protected-sessions)
-with or without a token require a caller-supplied provider. The crate includes no native
-provider for the proprietary packet format. The [device profiles](docs/profiles.md) describe the
+static protocol key to `Client::bind` from your own configuration, including
+for initial protected setup. Use an isolated management network. Choose a
+[session profile](docs/transport.md#protected-sessions) and
+[native offer format](docs/transport.md#native-provider) explicitly.
+The [device profiles](docs/profiles.md) describe the
 utility's screen choices. [Firmware transfers](docs/firmware.md) for TL-SG1428PE 3.0 are experimental. Native device checks are pending.
 
 See the [protocol reference](docs/protocol.md) for offline encoders,
 field layouts and open operations. Run `cargo test --doc` to exercise
 the [reply example](src/lib.rs).
+
+Run `cargo run --locked --example native` for an [offline example](examples/native.rs).
+For UDP, use a Tokio 1 runtime with networking and timers enabled.
+A current-thread `#[tokio::main(flavor = "current_thread")]` application
+needs Tokio features `rt`, `macros`, `net` and `time`. See
+[third-party notices](THIRD-PARTY-NOTICES.md) for attribution.
 
 ## Local checks
 

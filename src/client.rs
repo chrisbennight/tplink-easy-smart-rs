@@ -18,12 +18,13 @@ use tokio::{
 };
 
 mod action;
+mod native;
 mod session;
 pub use action::{Acknowledgement, Action};
+pub use native::{NativeProtection, OfferFormat};
 pub use session::{Session, TokenlessReader};
 
-/// A fresh provider for one protected session. This crate includes no
-/// implementation of TP-Link's proprietary packet transformation.
+/// A fresh provider for one protected session. See [NativeProtection].
 /// Keep its internal state private and clear it on drop. The provider
 /// owns that cleanup. Avoid logging packet data or credentials.
 pub trait SessionProtection: Send + Sync {

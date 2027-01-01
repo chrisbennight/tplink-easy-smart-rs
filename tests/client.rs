@@ -4,6 +4,7 @@ use rc4::{KeyInit, Rc4, StreamCipher};
 use std::{
     ffi::CString,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{net::UdpSocket, time::timeout};
@@ -11,7 +12,8 @@ use tplink_easy_smart::{
     DecodeError, Record,
     account::Replacement,
     client::{
-        Acknowledgement, Action, Client, Device, Error, Session, SessionProtection, TokenlessReader,
+        Acknowledgement, Action, Client, Device, Error, NativeProtection, OfferFormat, Session,
+        SessionProtection, TokenlessReader,
     },
     maintenance::{BackupProfile, CableTest, Condition, RestoreDevice},
     switching::Change,
@@ -29,6 +31,7 @@ const READ: &[Record<'_>] = &[Record {
 struct Peer {
     socket: UdpSocket,
     key: [u8; 32],
+    native: Option<Arc<NativeProtection>>,
     device: Device,
 }
 
@@ -43,10 +46,21 @@ impl Peer {
         Self {
             socket,
             key,
+            native: None,
             device: Device {
                 address,
                 mac: SWITCH,
             },
+        }
+    }
+
+    fn transform(&self, packet: &mut [u8]) {
+        if let Some(native) = &self.native {
+            assert!(native.transform(packet));
+        } else {
+            Rc4::new_from_slice(&self.key)
+                .unwrap()
+                .apply_keystream(packet);
         }
     }
 
@@ -57,9 +71,7 @@ impl Peer {
             .unwrap()
             .unwrap();
         packet.truncate(n);
-        Rc4::new_from_slice(&self.key)
-            .unwrap()
-            .apply_keystream(&mut packet);
+        self.transform(&mut packet);
         assert_eq!(&packet[8..14], &HOST);
         assert_eq!(&packet[20..22], &(n as u16).to_be_bytes());
         (client, packet)
@@ -85,9 +97,7 @@ impl Peer {
 
     async fn reply(&self, client: SocketAddr, packet: &[u8]) {
         let mut bytes = packet.to_vec();
-        Rc4::new_from_slice(&self.key)
-            .unwrap()
-            .apply_keystream(&mut bytes);
+        self.transform(&mut bytes);
         self.socket.send_to(&bytes, client).await.unwrap();
     }
 }
@@ -856,4 +866,98 @@ async fn tokenless_cancelled_write_and_displaced_session_do_not_trigger_replay()
     assert!(matches!(result, Err(Error::Timeout)));
     assert!(session.pending_change());
     peer.assert_quiet().await;
+}
+
+// A loopback peer shares only its own provider with its client. Independent
+// byte fixtures in client::native check the provider separately.
+struct Shared(Arc<NativeProtection>);
+
+impl SessionProtection for Shared {
+    fn setup_value(&self) -> &[u8] {
+        self.0.setup_value()
+    }
+    fn transform(&self, packet: &mut [u8]) -> bool {
+        self.0.transform(packet)
+    }
+}
+
+#[tokio::test]
+async fn native_sessions_interleave_both_profiles_and_verify_changes() {
+    let mut first = Peer::new().await;
+    let mut second = Peer::new().await;
+    second.key = first.key;
+    second.device.mac[5] = 3;
+    let static_key = first.key;
+    let mut client = Client::bind(LOCAL, HOST, &static_key).unwrap();
+    let secrets = [ephemeral(), ephemeral()];
+    let a = Arc::new(NativeProtection::new(OfferFormat::GoShort).unwrap());
+    let b = Arc::new(NativeProtection::new(OfferFormat::FixedLong).unwrap());
+    let (reader, ()) = tokio::join!(
+        TokenlessReader::open(&mut client, first.device, Shared(a.clone()), WAIT),
+        async {
+            let (addr, ack) = first.control_reply(0, a.setup_value(), 4098).await;
+            first.native = Some(a);
+            first.reply(addr, &ack).await;
+        }
+    );
+    let mut tokenless = reader
+        .unwrap()
+        .with_credentials(&secrets[0][0], &secrets[0][1]);
+    let (session, ()) = tokio::join!(
+        Session::login_protected(
+            &mut client,
+            second.device,
+            &secrets[1][0],
+            &secrets[1][1],
+            Shared(b.clone()),
+            WAIT
+        ),
+        async {
+            second.control(0, b.setup_value(), 4098).await;
+            second.native = Some(b);
+            second.step(1, TOKEN, &[], None, 0).await;
+            second.step(2, &[], &[], Some(&secrets[1]), 0).await;
+        }
+    );
+    let mut token = session.unwrap();
+    let desired = Change::loop_prevention(true);
+    let writes = desired.records();
+    let readback = [desired.selector()];
+    for (session, peer, secret, refresh) in [
+        (&mut tokenless, &first, &secrets[0], false),
+        (&mut token, &second, &secrets[1], true),
+    ] {
+        let (result, ()) = tokio::join!(
+            session.change(&mut client, &writes, &readback, WAIT, |reply| desired
+                .matches(reply)),
+            async {
+                if refresh {
+                    peer.step(3, TOKEN, &[], None, 0).await;
+                }
+                peer.step(if refresh { 4 } else { 0 }, SET, &[], Some(secret), 0)
+                    .await;
+                peer.step(if refresh { 5 } else { 0 }, SELECT, SET, None, 0)
+                    .await;
+            }
+        );
+        result.unwrap();
+        assert!(!session.pending_change());
+    }
+
+    // Interrupt one device after send. The other session remains usable.
+    tokio::select! {
+        _ = tokenless.change(&mut client, &writes, &readback, WAIT, |_| Ok(true)) => panic!("no acknowledgement sent"),
+        _ = first.check_request(0, SET, Some(&secrets[0])) => {}
+    }
+    assert!(tokenless.pending_change());
+    let (result, ()) = tokio::join!(
+        token.read(&mut client, &readback, WAIT),
+        second.step(6, SELECT, &[], None, 8)
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Reply(DecodeError::DeviceError(8)))
+    ));
+    first.assert_quiet().await;
+    second.assert_quiet().await;
 }

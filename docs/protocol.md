@@ -4,7 +4,7 @@ This document describes unpacked read and discovery replies. See the
 [UDP transport](transport.md) for static discovery, sessions, reads,
 verified changes, [backup fragments](transport.md#configuration-downloads)
 and [maintenance actions](transport.md#maintenance-actions).
-[Protected sessions](transport.md#protected-sessions) require an external provider.
+[Protected sessions](transport.md#protected-sessions) accept the [native provider](transport.md#native-provider) or a custom implementation.
 A type identifies a setting or table. The operation determines how to interpret its value.
 
 ## Evidence
@@ -92,7 +92,7 @@ Open entries make no claim about device support.
 
 | Family | Types or workflow | Read status | Change or action to verify |
 |---|---|---|---|
-| System | Discovery, identity, capabilities, sessions | [Discovery and static login tested on loopback](transport.md#static-sessions-and-verified-changes), [utility profiles](profiles.md) | [Account replacement](transport.md#account-replacement) tested on loopback. [Token and tokenless exchanges](transport.md#protected-sessions) tested with substitute providers. Release requires the protected token profile. Native protection and device verification remain open. |
+| System | Discovery, identity, capabilities, sessions | [Discovery and static login tested on loopback](transport.md#static-sessions-and-verified-changes), [utility profiles](profiles.md) | [Account replacement](transport.md#account-replacement) tested on loopback. [Token and tokenless exchanges](transport.md#protected-sessions) tested with the native provider on loopback. Release requires the protected token profile. Hardware compatibility remains unverified. |
 | Device | 0001–000f | [Decoded](system.md) | [Offline changes](system.md#change-records) for name, address, DHCP, management VLAN and LED. [Manual save](transport.md#maintenance-actions) awaits acknowledgement. Persistence is unverified. |
 | Ethernet | 1000, 1200, 4100 | [Decoded](switching.md) | [SET records and readback](switching.md#ethernet-and-multicast-changes) for ports, flow control, aggregation and mirroring |
 | Statistics | 4000 | Decoded | [Clear counters](maintenance.md) separately from polling |
