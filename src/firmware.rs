@@ -339,7 +339,7 @@ async fn check(
     let packet = session
         .read(client, &[Query::Information.record()], timeout)
         .await
-        .map_err(|_| Error::Native)?;
+        .map_err(native)?;
     let reply = packet.reply().map_err(|_| Error::Native)?;
     let field = |kind| {
         let mut rows = reply.records.iter().filter(|r| r.kind == kind);

@@ -106,6 +106,9 @@ fn response_grammar() {
         r#"tip="";<form action="logon.cgi">"#,
         r#"other_tip="";"#,
         r#"if (true) tip="";"#,
+        r#"if (false) { tip=""; }"#,
+        r#"<script>if (false)
+tip="";</script>"#,
         r#"tip=""; if (true) tip="unknown";"#,
         r#"tip="unknown";"#,
         r#"tip="unfinished"#,
@@ -440,4 +443,30 @@ async fn cancellation_after_ack_never_schedules_an_upload() {
         assert_eq!(plan.upload_next(&mut client,&mut session,peer.web(),WAIT).await,Err(Error::State));
         assert!(tokio::time::timeout(DELAY*3,peer.tcp.accept()).await.is_err());
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn native_read_errors_keep_their_meaning() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let peer = Peer::new().await;
+        let mut client = Client::bind(LOCAL, [2, 0, 0, 0, 0, 1], &peer.key).unwrap();
+        let mut plan = Upgrade::single(fixture(), target()).unwrap();
+        plan.targets[0].device = peer.device;
+        let mut session = peer.login(&mut client).await;
+        let (result, ()) = tokio::join!(
+            plan.upload_next(&mut client, &mut session, peer.web(), WAIT),
+            peer.step(2, false, Some(2), &[], 7)
+        );
+        assert_eq!(result, Err(Error::Status(7)));
+        assert_eq!(plan.outcomes(), [Outcome::Ready]);
+        plan.outcomes[0] = Outcome::Unconfirmed;
+        let mut fresh = peer.login(&mut client).await;
+        let result = plan
+            .verify(&mut client, &mut fresh, Duration::from_millis(50))
+            .await;
+        assert_eq!(result, Err(Error::Deadline));
+        assert_eq!(plan.outcomes(), [Outcome::Unconfirmed]);
+    })
+    .await
+    .unwrap();
 }

@@ -199,18 +199,6 @@ pub(super) fn classify(body: &str) -> Result<(), Error> {
         if body[..pos].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$')) {
             continue;
         }
-        let prefix = body[..pos].trim_end_matches([' ', '\t']);
-        let prefix = if prefix.len() < pos {
-            prefix.strip_suffix("var").unwrap_or(prefix)
-        } else {
-            prefix
-        };
-        // Only a standalone empty assignment can indicate acceptance.
-        // A later failure still matters even inside conditional code.
-        let standalone = prefix
-            .trim_end_matches([' ', '\t'])
-            .ends_with([';', '>', '\n', '\r', '{'])
-            || prefix.trim().is_empty();
         let tail = body[pos + 3..].trim_start_matches([' ', '\t']);
         if tail.starts_with(';') {
             continue;
@@ -230,7 +218,18 @@ pub(super) fn classify(body: &str) -> Result<(), Error> {
         if let Some((_, reason)) = errors.iter().find(|(s, _)| *s == value) {
             return Err(Error::Reported(*reason));
         }
-        ambiguous |= accepted || !standalone || !value.is_empty();
+        // Only the first statement of the body or a script can indicate
+        // acceptance. Conditional failures still matter anywhere.
+        let prefix = body[..pos].trim_end();
+        let start = prefix
+            .strip_suffix("var tip;")
+            .or_else(|| prefix.strip_suffix("var"))
+            .unwrap_or(prefix)
+            .trim_end();
+        let direct = start.is_empty()
+            || start.ends_with("<script>")
+            || start.ends_with(r#"<script type="text/javascript">"#);
+        ambiguous |= accepted || !direct || !value.is_empty();
         accepted = true;
     }
     if accepted && !ambiguous {
