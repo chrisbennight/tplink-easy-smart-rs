@@ -12,7 +12,7 @@ for initial protected setup. Use an isolated management network. Choose a
 [session profile](docs/transport.md#protected-sessions) and
 [native offer format](docs/transport.md#native-provider) explicitly.
 The [device profiles](docs/profiles.md) describe the
-utility's screen choices. [Firmware transfers](docs/firmware.md) for TL-SG1428PE 3.0 are experimental. Native device checks are pending.
+utility's screen choices. [Firmware transfers](docs/firmware.md) for the [utility profiles](docs/firmware-profiles.md) are experimental. Native device checks are pending.
 
 See the [protocol reference](docs/protocol.md) for offline encoders,
 field layouts and open operations. Run `cargo test --doc` to exercise

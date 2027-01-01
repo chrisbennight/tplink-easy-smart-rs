@@ -549,17 +549,24 @@ impl<'a> Session<'a> {
 }
 
 impl Session<'_> {
-    pub(crate) fn firmware_device(&self) -> io::Result<Device> {
-        self.require_token_profile()?;
+    pub(crate) fn firmware_login_confirmed(&self) -> bool {
+        self.token.is_some()
+    }
+
+    pub(crate) fn firmware_device(&self, hardware: &str) -> io::Result<Device> {
+        if hardware != "TL-SG108E 6.0" {
+            self.require_token_profile()?;
+        }
         Ok(self.device)
     }
 
     pub(crate) async fn prepare_firmware(
         &mut self,
         client: &mut Client<'_>,
+        hardware: &str,
         end: Instant,
     ) -> Result<(), Error> {
-        self.require_token_profile()?;
+        self.firmware_device(hardware)?;
         let acknowledgement = self
             .submit(
                 client,
