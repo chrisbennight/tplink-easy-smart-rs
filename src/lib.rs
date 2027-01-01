@@ -23,6 +23,7 @@
 use std::fmt;
 
 pub mod account;
+pub mod firmware;
 pub mod maintenance;
 pub mod poe;
 pub mod profile;

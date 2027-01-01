@@ -102,7 +102,7 @@ Open entries make no claim about device support.
 | Power over Ethernet (PoE) | 3500, 3600 | [Decoded](poe.md) | Budget, port enablement, priority and limit encoded offline |
 | PoE recovery and extend | 3700, 3800, 3900 | [Decoded](poe.md) | Global and per-port recovery and extended range encoded offline |
 | Maintenance | 0300, 0301, 0305, 0500, 0900, 4200 | [Backup fragments and cable results decoded](maintenance.md) | [Maintenance actions](transport.md#maintenance-actions) with matched acknowledgements. Device effects remain unverified. |
-| Firmware | 0600 and subsequent transfer | Open | [Single and batch firmware upgrades](maintenance.md) |
+| Firmware | 0600 and HTTP upload | Identity and build checked on loopback | [Single and serial batch firmware upgrades](firmware.md) for TL-SG1428PE 3.0. Hardware validation remains open. |
 
 Use the [device profiles](profiles.md) and [switching variants](switching.md#utility-variants)
 to distinguish SG1016DE VLAN and SG108E QoS workflows. Record the model,

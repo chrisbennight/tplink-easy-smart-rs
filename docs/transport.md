@@ -188,7 +188,7 @@ support and plan for local recovery.
 
 The ordinary change API rejects account, session-control and maintenance
 records because their effects cannot be checked as ordinary settings.
-Backup has its own multipart receive path. Firmware transfer remains open.
+Backup has its own multipart receive path. [Firmware transfer](firmware.md) uses its own identity and session checks.
 
 ## Account replacement
 

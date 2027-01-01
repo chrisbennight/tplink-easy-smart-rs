@@ -1,0 +1,239 @@
+use super::{Device, Error, Failure, HARDWARE, Image, Ipv4Addr};
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    Request,
+    body::Bytes,
+    client::conn::http1,
+    header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, HeaderValue},
+};
+use hyper_util::rt::TokioIo;
+use std::net::SocketAddrV4;
+use tokio::net::TcpSocket;
+
+type Message = Request<Full<Bytes>>;
+
+/// Host-scoped Cookie header from the caller's authorized web login.
+/// Never supply Set-Cookie attributes. The session is consumed on submission.
+pub struct WebSession {
+    pub(super) device: Device,
+    cookie: HeaderValue,
+    #[cfg(test)]
+    pub(super) port: u16,
+}
+
+impl WebSession {
+    pub fn new(device: Device, cookie: &str) -> Result<Self, Error> {
+        if cookie.len()>4096 || !cookie.is_ascii() || cookie.split(';').any(|part| {
+            !matches!(part.trim().split_once('='), Some((k,v)) if !k.is_empty() && !v.is_empty())
+        }) { return Err(Error::WebSession) }
+        let mut cookie = HeaderValue::from_str(cookie).map_err(|_| Error::WebSession)?;
+        cookie.set_sensitive(true);
+        Ok(Self {
+            device,
+            cookie,
+            #[cfg(test)]
+            port: 80,
+        })
+    }
+
+    fn request(&self, path: &str) -> hyper::http::request::Builder {
+        Request::builder()
+            .uri(path)
+            .header(HOST, self.device.address.ip().to_string())
+            .header(COOKIE, self.cookie.clone())
+            .header(CONNECTION, "close")
+    }
+
+    pub(super) fn multipart(&self, image: &Image<'_>) -> Result<Message, Error> {
+        let boundary = format!("-----{:016x}", getrandom::u64().map_err(|_| Error::Http)?);
+        if image
+            .bytes
+            .windows(boundary.len())
+            .any(|w| w == boundary.as_bytes())
+        {
+            return Err(Error::Image);
+        }
+        let body = multipart(image, &boundary);
+        self.request("/httpupg.cgi?cmd=fw_upgrade")
+            .method("POST")
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(CONTENT_LENGTH, body.len())
+            .body(Full::new(body.into()))
+            .map_err(|_| Error::Http)
+    }
+
+    pub(super) async fn probe(&self, local: Ipv4Addr, running: &str) -> Result<(), Error> {
+        let req = self
+            .request("/SystemInfoRpm.htm")
+            .body(Full::default())
+            .map_err(|_| Error::Http)?;
+        let body = self.exchange(local, req).await?;
+        let mac = self.device.mac.map(|v| format!("{v:02X}")).join("-");
+        if !identity(&body, &mac, running) {
+            return Err(Error::WebSession);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn upload(&self, local: Ipv4Addr, req: Message) -> Result<(), Error> {
+        classify(&self.exchange(local, req).await?)
+    }
+
+    // One connection to the exact IPv4 address. No pooling, proxy, redirect,
+    // credential forwarding, or detached driver that survives cancellation.
+    async fn exchange(&self, local: Ipv4Addr, req: Message) -> Result<String, Error> {
+        #[cfg(not(test))]
+        let port = 80;
+        #[cfg(test)]
+        let port = self.port;
+        let socket = TcpSocket::new_v4().map_err(|_| Error::Http)?;
+        socket
+            .bind(SocketAddrV4::new(local, 0).into())
+            .map_err(|_| Error::Http)?;
+        let stream = socket
+            .connect(SocketAddrV4::new(*self.device.address.ip(), port).into())
+            .await
+            .map_err(|_| Error::Http)?;
+        let (mut sender, conn) = http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|_| Error::Http)?;
+        let read = async {
+            let mut response = sender.send_request(req).await.map_err(|_| Error::Http)?;
+            if !response.status().is_success() {
+                return Err(Error::Http);
+            }
+            let mut data = Vec::new();
+            while let Some(frame) = response.body_mut().frame().await {
+                let bytes = frame
+                    .map_err(|_| Error::Http)?
+                    .into_data()
+                    .map_err(|_| Error::Http)?;
+                if data.len() + bytes.len() > 65536 {
+                    return Err(Error::Http);
+                }
+                data.extend_from_slice(&bytes);
+            }
+            String::from_utf8(data).map_err(|_| Error::Http)
+        };
+        tokio::pin!(read);
+        tokio::select! {
+            result=&mut read => result,
+            _=conn => read.await,
+        }
+    }
+}
+
+pub(super) fn multipart(image: &Image<'_>, boundary: &str) -> Vec<u8> {
+    let mut bytes=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"firmware\"; filename=\"{}\"\r\nContent-Type:application/octet-stream\r\n\r\n",image.name).into_bytes();
+    bytes.extend_from_slice(image.bytes);
+    bytes.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    bytes
+}
+
+fn login(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("logon.cgi")
+        || lower.contains("login.htm")
+        || lower.contains("type=\"password\"")
+        || lower.contains("type=password")
+}
+
+// Only accept the generated information object. Static HTML contains
+// unrelated placeholder model and build values.
+pub(super) fn identity(body: &str, mac: &str, running: &str) -> bool {
+    let Some((_, tail)) = body.split_once("var info_ds") else {
+        return false;
+    };
+    if tail.contains("var info_ds") || login(body) {
+        return false;
+    }
+    let Some(data) = tail
+        .trim_start()
+        .strip_prefix('=')
+        .and_then(|v| v.trim_start().strip_prefix('{'))
+        .and_then(|v| v.split_once('}').map(|p| p.0))
+    else {
+        return false;
+    };
+    let field = |name: &str| {
+        let (prefix, after) = data.split_once(name)?;
+        if after.contains(name) || !(prefix.trim().is_empty() || prefix.trim_end().ends_with(',')) {
+            return None;
+        }
+        let value = after
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start()
+            .strip_prefix('[')?
+            .split_once(']')?
+            .0
+            .trim();
+        value.strip_prefix('"')?.strip_suffix('"')
+    };
+    field("macStr").is_some_and(|s| {
+        s.eq_ignore_ascii_case(mac) || s.eq_ignore_ascii_case(&mac.replace('-', ":"))
+    }) && field("hardwareStr") == Some(HARDWARE)
+        && field("firmwareStr") == Some(running)
+}
+
+pub(super) fn classify(body: &str) -> Result<(), Error> {
+    use Failure::*;
+    let errors = [
+        ("Invalid image! Please double check!", InvalidImage),
+        (
+            "Invalid image has been written! Please upgrade a correct image immediately!",
+            InvalidImageWritten,
+        ),
+        ("Failed to erase/write flash memory!", Flash),
+        (
+            "An upgrade has been already started (by someone else)!",
+            AlreadyUpgrading,
+        ),
+    ];
+    let mut accepted = false;
+    let mut ambiguous = login(body);
+    for (pos, _) in body.match_indices("tip") {
+        let prefix = body[..pos].trim_end_matches([' ', '\t']);
+        let prefix = if prefix.len() < pos {
+            prefix.strip_suffix("var").unwrap_or(prefix)
+        } else {
+            prefix
+        };
+        if !prefix
+            .trim_end_matches([' ', '\t'])
+            .ends_with([';', '>', '\n', '\r', '{'])
+            && !prefix.trim().is_empty()
+        {
+            continue;
+        }
+        let tail = body[pos + 3..].trim_start_matches([' ', '\t']);
+        if tail.starts_with(';') {
+            continue;
+        }
+        let Some((value, after)) = tail
+            .strip_prefix('=')
+            .and_then(|v| v.trim_start_matches([' ', '\t']).strip_prefix('"'))
+            .and_then(|v| v.split_once('"'))
+        else {
+            ambiguous = true;
+            continue;
+        };
+        if !after.trim_start_matches([' ', '\t']).starts_with(';') {
+            ambiguous = true;
+            continue;
+        }
+        if let Some((_, reason)) = errors.iter().find(|(s, _)| *s == value) {
+            return Err(Error::Reported(*reason));
+        }
+        ambiguous |= accepted || !value.is_empty();
+        accepted = true;
+    }
+    if accepted && !ambiguous {
+        Ok(())
+    } else {
+        Err(Error::Unconfirmed)
+    }
+}

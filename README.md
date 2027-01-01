@@ -10,7 +10,7 @@ sessions, changes with readback, configuration downloads and
 static protocol key. [Protected sessions](docs/transport.md#protected-sessions)
 with or without a token require a caller-supplied provider. The crate includes no native
 provider for the proprietary packet format. The [device profiles](docs/profiles.md) describe the
-utility's screen choices. Native device checks are pending.
+utility's screen choices. [Firmware transfers](docs/firmware.md) for TL-SG1428PE 3.0 are experimental. Native device checks are pending.
 
 See the [protocol reference](docs/protocol.md) for offline encoders,
 field layouts and open operations. Run `cargo test --doc` to exercise
